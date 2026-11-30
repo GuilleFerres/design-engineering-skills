@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "name": "ui-redesign",
+  "resources": [
+    {
+      "source": "references/design/design-alternatives.md",
+      "destination": "references/design-alternatives.md"
+    },
+    {
+      "source": "references/design/visual-principles.md",
+      "destination": "references/visual-principles.md"
+    },
+    {
+      "source": "references/patterns/screen-context.md",
+      "destination": "references/screen-context.md"
+    },
+    {
+      "source": "references/patterns/data-tables.md",
+      "destination": "references/data-tables.md"
+    },
+    {
+      "source": "references/patterns/filters-and-search.md",
+      "destination": "references/filters-and-search.md"
+    },
+    {
+      "source": "references/patterns/bulk-actions.md",
+      "destination": "references/bulk-actions.md"
+    },
+    {
+      "source": "references/patterns/dashboards.md",
+      "destination": "references/dashboards.md"
+    },
+    {
+      "source": "references/patterns/complex-forms.md",
+      "destination": "references/complex-forms.md"
+    },
+    {
+      "source": "references/patterns/permissions.md",
+      "destination": "references/permissions.md"
+    },
+    {
+      "source": "references/patterns/async-states.md",
+      "destination": "references/async-states.md"
+    },
+    {
+      "source": "references/figma/mcp-capabilities.md",
+      "destination": "references/mcp-capabilities.md"
+    },
+    {
+      "source": "references/figma/components-and-variants.md",
+      "destination": "references/components-and-variants.md"
+    },
+    {
+      "source": "references/figma/variables-and-styles.md",
+      "destination": "references/variables-and-styles.md"
+    },
+    {
+      "source": "references/figma/auto-layout.md",
+      "destination": "references/auto-layout.md"
+    },
+    {
+      "source": "references/figma/editable-designs.md",
+      "destination": "references/editable-designs.md"
+    },
+    {
+      "source": "references/core/context-discovery.md",
+      "destination": "references/context-discovery.md"
+    },
+    {
+      "source": "references/core/evidence-protocol.md",
+      "destination": "references/evidence-protocol.md"
+    },
+    {
+      "source": "references/core/operating-rules.md",
+      "destination": "references/operating-rules.md"
+    },
+    {
+      "source": "references/core/skill-routing.md",
+      "destination": "references/skill-routing.md"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 1 — arquitectura y contratos comunes. Versión de trabajo 2.0.0-alpha.1.** No es todavía una distribución instalable de las 14 skills. Las versiones originales siguen siendo las disponibles para uso operativo.
+**Estado: fase 3 — skills de diseño refactorizadas. Versión de trabajo 2.0.0-alpha.3.** No es todavía una distribución instalable de las 14 skills. Las versiones originales siguen siendo las disponibles para uso operativo.
 
 ## Empezar
 
@@ -31,13 +31,14 @@ Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente
 
 ## Distribución futura
 
-Se prevén ZIP individuales y un paquete completo, con metadatos estándar `name` y `description`, rutas relativas y sin dependencias entre skills. La instalación local deberá comprobarse en Claude Code y Cursor; la importación del ZIP completo deberá comprobarse en la aplicación de Claude. No instalar esta fase como skill: todavía no contiene ningún SKILL.md activo.
+Se prevén ZIP individuales y un paquete completo, con metadatos estándar `name` y `description`, rutas relativas y sin dependencias entre skills. La instalación local deberá comprobarse en Claude Code y Cursor; la importación del ZIP completo deberá comprobarse en la aplicación de Claude. No instalar el repositorio fuente: contiene cuatro SKILL.md de autoría con referencias locales pendientes de empaquetado.
 
 ## Roadmap
 
 - [x] Arquitectura y contratos comunes.
-- [ ] Extraer referencias especializadas desde las versiones originales.
-- [ ] Refactorizar las 14 skills por familias.
+- [x] Extraer referencias especializadas desde las versiones originales.
+- [x] Refactorizar las cuatro skills de diseño.
+- [ ] Refactorizar las diez skills restantes.
 - [ ] Implementar empaquetado, validación e instalación.
 - [ ] Comparar comportamiento y consumo de contexto frente a la versión original.
 - [ ] Publicar 2.0.0 después de superar las pruebas de aceptación.
@@ -45,3 +46,7 @@ Se prevén ZIP individuales y un paquete completo, con metadatos estándar `name
 ## Versionado
 
 Se propone SemVer para la distribución completa. Los cambios incompatibles de contratos o comportamiento requieren revisión y documentación. Véase [CHANGELOG.md](CHANGELOG.md).
+
+## Referencias de fase 2
+
+Consulta [trazabilidad](references/EXTRACTION.md) para mantenimiento y los índices de [design](references/design/README.md), [patterns](references/patterns/README.md), [figma](references/figma/README.md), [design-system](references/design-system/README.md) y [testing](references/testing/README.md). Las cuatro skills refactorizadas enlazan directamente solo a recursos pertinentes. Consulta [migración de fase 3](skills/MIGRATION.md).

@@ -21,7 +21,7 @@ El agente no debe recorrer todos los documentos al activar una skill. Cada enlac
 - `scripts/`, `tests/`: futura automatización y pruebas.
 - `dist/`: salida generada, nunca fuente de edición; ignorada por Git.
 
-En fase 3 existen cuatro skills de autoría. Sus enlaces locales se resuelven mediante manifest.json; los directorios fuente no son paquetes instalables.
+En fase 4 existen siete skills de autoría: cuatro de diseño y tres de integración Figma. Sus enlaces locales se resuelven mediante manifest.json; los directorios fuente no son paquetes instalables.
 
 ## Contrato de empaquetado (pendiente de implementar)
 

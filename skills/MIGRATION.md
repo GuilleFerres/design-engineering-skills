@@ -1,4 +1,4 @@
-# Migración de fase 3
+# Migración de skills — fases 3 y 4
 
 Se utilizaron los SKILL.md de los ZIP originales y las referencias de fase 2. ui-review solo está disponible en su versión compacta inglesa; la versión española ampliada no se ha recuperado. Las nuevas versiones no reemplazan las originales.
 
@@ -18,4 +18,20 @@ Se utilizaron los SKILL.md de los ZIP originales y las referencias de fase 2. ui
 
 ## Comprobaciones y límites
 
-YAML, correspondencia de nombres, destinos únicos, referencias existentes, resolución local en copia temporal y hashes de archivos originales. No se ha ejecutado Claude Code ni Cursor ni medido tokens. La comprobación de rutas no demuestra comportamiento del agente. Las diez skills restantes y el empaquetador siguen pendientes.
+YAML, correspondencia de nombres, destinos únicos, referencias existentes, resolución local en copia temporal y hashes de archivos originales. No se ha ejecutado Claude Code ni Cursor ni medido tokens. La comprobación de rutas no demuestra comportamiento del agente. Al finalizar fase 3 quedaban diez skills y el empaquetador pendientes.
+
+## Fase 4 — Integración Figma y desarrollo
+
+Fuentes: SKILL.md originales recuperados de los adjuntos de conversación; identificadores de origen y hashes de los ZIP registrados previamente en references/EXTRACTION.md. No se modifican las versiones originales ni las cuatro skills de fase 3.
+
+| Skill | Líneas originales consultadas | Líneas nuevas | Recursos |
+|---|---:|---:|---:|
+| figma-to-react | 204 | 61 | 15 |
+| react-to-figma | 228 | 60 | 14 |
+| design-qa | 255 | 72 | 17 |
+
+- figma-to-react: conserva prioridad de reutilización, validación de mappings, protección de contratos de negocio, accesibilidad y comprobación visual local.
+- react-to-figma: conserva código en lectura, escritura autorizada en destino explícito, editabilidad obligatoria, reutilización de instancias y validación estructural y visual.
+- design-qa: conserva versión aprobada, matriz de cobertura, seis estados de aceptación, veredictos independientes de publicación y corrección autorizada con reverificación.
+
+Las referencias se seleccionan por escenario; no son una lista obligatoria de lectura. Se conserva el formato de manifiesto v1. El presupuesto de líneas es orientativo: las instrucciones compactas preservan los controles críticos. Se validan rutas y destinos mediante inspección estática; no se han realizado pruebas de ejecución en agentes ni de consumo de tokens. Quedan siete skills y el empaquetador pendientes.

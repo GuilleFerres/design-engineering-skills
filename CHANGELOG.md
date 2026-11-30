@@ -1,5 +1,12 @@
 # Registro de cambios
 
+## 2.0.0-alpha.4 — Fase 4
+
+- Refactorizadas figma-to-react, react-to-figma y design-qa en español, con tres manifiestos de recursos y referencias condicionales.
+- Conservadas las restricciones específicas: implementación de diseños aprobados, reconstrucción editable sin modificar código y QA de solo lectura con criterios de conformidad explícitos.
+- Sin cambios en las cuatro skills de fase 3 ni en las referencias compartidas; siete de catorce skills de autoría completadas.
+- Validación estática de nombres, recursos y enlaces; ejecución en agentes y empaquetado definitivo pendientes.
+
 ## 2.0.0-alpha.3 — Fase 3
 
 - Refactorizadas ui-review, ux-review, ui-redesign y enterprise-ui en español.

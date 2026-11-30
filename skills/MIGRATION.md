@@ -1,4 +1,4 @@
-# Migración de skills — fases 3 y 4
+# Migración de skills — fases 3 a 5
 
 Se utilizaron los SKILL.md de los ZIP originales y las referencias de fase 2. ui-review solo está disponible en su versión compacta inglesa; la versión española ampliada no se ha recuperado. Las nuevas versiones no reemplazan las originales.
 
@@ -34,4 +34,22 @@ Fuentes: SKILL.md originales recuperados de los adjuntos de conversación; ident
 - react-to-figma: conserva código en lectura, escritura autorizada en destino explícito, editabilidad obligatoria, reutilización de instancias y validación estructural y visual.
 - design-qa: conserva versión aprobada, matriz de cobertura, seis estados de aceptación, veredictos independientes de publicación y corrección autorizada con reverificación.
 
-Las referencias se seleccionan por escenario; no son una lista obligatoria de lectura. Se conserva el formato de manifiesto v1. El presupuesto de líneas es orientativo: las instrucciones compactas preservan los controles críticos. Se validan rutas y destinos mediante inspección estática; no se han realizado pruebas de ejecución en agentes ni de consumo de tokens. Quedan siete skills y el empaquetador pendientes.
+Las referencias se seleccionan por escenario; no son una lista obligatoria de lectura. Se conserva el formato de manifiesto v1. El presupuesto de líneas es orientativo: las instrucciones compactas preservan los controles críticos. Se validan rutas y destinos mediante inspección estática; no se han realizado pruebas de ejecución en agentes ni de consumo de tokens. Al finalizar fase 4 quedaban siete skills y el empaquetador pendientes.
+
+## Fase 5 — Sistemas de diseño
+
+Fuentes: SKILL.md originales recuperados de los adjuntos de conversación correspondientes a las cuatro skills. Las versiones originales y las siete skills anteriores no se modifican.
+
+| Skill | Líneas originales consultadas | Líneas nuevas | Recursos |
+|---|---:|---:|---:|
+| design-system-audit | 314 | 60 | 14 |
+| component-create | 324 | 64 | 19 |
+| design-token-sync | 279 | 61 | 12 |
+| storybook-create | 249 | 61 | 16 |
+
+- design-system-audit: conserva inventario, muestra/universo, correspondencia por familia y versión, métricas con denominador, gobernanza, priorización y reverificación; no aplica cambios.
+- component-create: conserva orden de reutilización, contrato público, estados, compatibilidad, accesibilidad local, creación editable autorizada y pruebas de consumidores.
+- design-token-sync: conserva autoridad por familia, normalización, alias/modos, comparación de tres vías, clasificación de conflictos, aprobación del diff antes de escritura, revalidación, recuperación e idempotencia sin escritura repetida.
+- storybook-create: conserva modos, compatibilidad de versión, args/controles, contextos reproducibles, pruebas de interacción, documentación y separación de producción.
+
+Se reutilizan las referencias de fase 2 sin modificarlas. Los manifiestos v1 declaran recursos locales y condiciones de consulta; las reglas de seguridad permanecen dentro del SKILL.md. Se mantiene una extensión inferior al presupuesto orientativo donde no se requiere más texto. Comprobaciones estáticas de estructura, nombres, existencia y unicidad de destinos y enlaces locales; no se han realizado pruebas de ejecución en agentes ni medición de tokens. Quedan tres skills de calidad y el empaquetador pendientes.

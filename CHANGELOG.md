@@ -1,5 +1,12 @@
 # Registro de cambios
 
+## 2.0.0-alpha.5 — Fase 5
+
+- Refactorizadas design-system-audit, component-create, design-token-sync y storybook-create con cuatro manifiestos y referencias condicionales.
+- Conservados los límites de auditoría, compatibilidad de consumidores, autorización explícita de diff de tokens y documentación fiel a la API de producción.
+- Sin cambios en las siete skills anteriores ni en las referencias compartidas; once de catorce skills de autoría completadas.
+- Comprobación estática de nombres, recursos y enlaces; empaquetado definitivo y pruebas funcionales pendientes.
+
 ## 2.0.0-alpha.4 — Fase 4
 
 - Refactorizadas figma-to-react, react-to-figma y design-qa en español, con tres manifiestos de recursos y referencias condicionales.

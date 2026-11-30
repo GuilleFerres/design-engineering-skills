@@ -1,4 +1,4 @@
-# Migración de skills — fases 3 a 5
+# Migración de skills — fases 3 a 6
 
 Se utilizaron los SKILL.md de los ZIP originales y las referencias de fase 2. ui-review solo está disponible en su versión compacta inglesa; la versión española ampliada no se ha recuperado. Las nuevas versiones no reemplazan las originales.
 
@@ -52,4 +52,20 @@ Fuentes: SKILL.md originales recuperados de los adjuntos de conversación corres
 - design-token-sync: conserva autoridad por familia, normalización, alias/modos, comparación de tres vías, clasificación de conflictos, aprobación del diff antes de escritura, revalidación, recuperación e idempotencia sin escritura repetida.
 - storybook-create: conserva modos, compatibilidad de versión, args/controles, contextos reproducibles, pruebas de interacción, documentación y separación de producción.
 
-Se reutilizan las referencias de fase 2 sin modificarlas. Los manifiestos v1 declaran recursos locales y condiciones de consulta; las reglas de seguridad permanecen dentro del SKILL.md. Se mantiene una extensión inferior al presupuesto orientativo donde no se requiere más texto. Comprobaciones estáticas de estructura, nombres, existencia y unicidad de destinos y enlaces locales; no se han realizado pruebas de ejecución en agentes ni medición de tokens. Quedan tres skills de calidad y el empaquetador pendientes.
+Se reutilizan las referencias de fase 2 sin modificarlas. Los manifiestos v1 declaran recursos locales y condiciones de consulta; las reglas de seguridad permanecen dentro del SKILL.md. Se mantiene una extensión inferior al presupuesto orientativo donde no se requiere más texto. Comprobaciones estáticas de estructura, nombres, existencia y unicidad de destinos y enlaces locales; no se han realizado pruebas de ejecución en agentes ni medición de tokens. Al finalizar fase 5 quedaban tres skills de calidad y el empaquetador pendientes.
+
+## Fase 6 — Calidad
+
+Fuentes: SKILL.md originales recuperados de los adjuntos de conversación correspondientes a las tres skills. Las versiones originales y las once skills anteriores no se modifican.
+
+| Skill | Líneas originales consultadas | Líneas nuevas | Recursos |
+|---|---:|---:|---:|
+| accessibility-review | 182 | 70 | 18 |
+| responsive-review | 273 | 65 | 18 |
+| visual-regression | 272 | 58 | 11 |
+
+- accessibility-review: conserva objetivo WCAG 2.2 AA, diferencia normativa/técnica/buena práctica, excepciones, pruebas manuales y automáticas, estados por criterio, límites de conformidad y reverificación autorizada. Los seis dominios de evaluación y patrones empresariales permanecen en accessibility-testing.md.
+- responsive-review: conserva matriz por riesgo, tamaños exploratorios no obligatorios, límites de breakpoints, distinción viewport/contenedor, scroll localizado, diagnóstico de causa, continuidad funcional, estados de verificación y reverificación.
+- visual-regression: conserva modos de operación, referencia aprobada, estabilidad, clasificación de diferencias, tolerancias y máscaras justificadas, autorización de cambios concretos de baseline, seguridad de pruebas ante referencias ausentes, CI y trazabilidad.
+
+Se reutilizan las referencias de fase 2 sin modificarlas. Las reglas críticas permanecen en SKILL.md y los manifiestos v1 declaran recursos locales consultables por escenario. visual-regression queda por debajo del presupuesto orientativo de líneas para evitar duplicidades. Comprobaciones estáticas de metadatos, nombres, existencia y unicidad de destinos y enlaces locales; no se han ejecutado pruebas funcionales en agentes, navegadores ni herramientas de regresión, ni medido consumo de tokens. Las catorce skills de autoría están refactorizadas. Pendientes: empaquetado, instalación aislada, aceptación y distribución.

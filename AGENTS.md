@@ -30,4 +30,4 @@ Estas reglas gobiernan las contribuciones a esta biblioteca, no sustituyen las i
 
 Describe archivos modificados, decisiones, comprobaciones ejecutadas y pendientes. Verifica nombres, enlaces, límites de operación, idioma y consistencia del catálogo. Para una skill distribuible, prueba también instalación aislada y resolución local de referencias. No declares compatibilidad funcional sin pruebas reales.
 
-En fase 5 existen once SKILL.md de autoría y sus manifest.json (diseño, integración Figma y sistemas de diseño). No instalar directamente los directorios fuente: sus enlaces se resuelven durante el empaquetado. Mantén las demás fases pendientes y no crees scripts ficticios.
+En fase 6 existen los catorce SKILL.md de autoría y sus manifest.json (diseño, integración Figma, sistemas de diseño y calidad). No instalar directamente los directorios fuente: sus enlaces se resuelven durante el empaquetado. Mantén las demás fases pendientes y no crees scripts ficticios.

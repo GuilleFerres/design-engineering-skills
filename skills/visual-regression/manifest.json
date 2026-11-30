@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "name": "visual-regression",
+  "resources": [
+    {
+      "source": "references/testing/visual-baselines.md",
+      "destination": "references/visual-baselines.md"
+    },
+    {
+      "source": "references/testing/visual-comparison.md",
+      "destination": "references/visual-comparison.md"
+    },
+    {
+      "source": "references/testing/deterministic-data.md",
+      "destination": "references/deterministic-data.md"
+    },
+    {
+      "source": "references/testing/browser-testing.md",
+      "destination": "references/browser-testing.md"
+    },
+    {
+      "source": "references/testing/responsive-testing.md",
+      "destination": "references/responsive-testing.md"
+    },
+    {
+      "source": "references/testing/storybook-stories.md",
+      "destination": "references/storybook-stories.md"
+    },
+    {
+      "source": "references/core/operating-rules.md",
+      "destination": "references/operating-rules.md"
+    },
+    {
+      "source": "references/core/context-discovery.md",
+      "destination": "references/context-discovery.md"
+    },
+    {
+      "source": "references/core/evidence-protocol.md",
+      "destination": "references/evidence-protocol.md"
+    },
+    {
+      "source": "references/core/finding-classification.md",
+      "destination": "references/finding-classification.md"
+    },
+    {
+      "source": "references/core/skill-routing.md",
+      "destination": "references/skill-routing.md"
+    }
+  ]
+}

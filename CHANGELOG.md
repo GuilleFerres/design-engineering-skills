@@ -1,5 +1,12 @@
 # Registro de cambios
 
+## 2.0.0-alpha.6 — Fase 6
+
+- Refactorizadas accessibility-review, responsive-review y visual-regression con tres manifiestos y referencias condicionales.
+- Conservados los criterios WCAG y sus excepciones, límites de conformidad, matriz de tamaños y contenedores, continuidad de tareas, reproducibilidad y autorización explícita de cambios concretos de baselines.
+- Sin cambios en las once skills anteriores ni en las referencias compartidas; catorce de catorce skills de autoría completadas.
+- Comprobación estática de nombres, recursos y enlaces; empaquetado definitivo y pruebas funcionales pendientes.
+
 ## 2.0.0-alpha.5 — Fase 5
 
 - Refactorizadas design-system-audit, component-create, design-token-sync y storybook-create con cuatro manifiestos y referencias condicionales.

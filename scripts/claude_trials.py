@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -128,6 +129,42 @@ def turn_mode(help_text):
     return "flag" if supports_flag(help_text, "--max-turns") else "environment"
 
 
+# Only the built-in store observed on Claude Code 2.1.333 is admitted.
+BUILTIN_STORE = "cc-plugin-agents-md_builtin-b049b47b3618.json"
+STORE_MAX_BYTES = 1024 * 1024
+
+
+def validate_plugin_store(config):
+    """Allow only the observed built-in usage store; never load or execute it."""
+    plugins = config / "plugins"
+    if not plugins.exists() and not plugins.is_symlink():
+        return
+    message = "Configuración de prueba contiene plugins no permitidos"
+    skills.require(not plugins.is_symlink() and plugins.is_dir(), message)
+    entries = list(plugins.iterdir())
+    skills.require(all(p.name == "store" for p in entries), message)
+    if not entries:
+        return
+    store = entries[0]
+    skills.require(not store.is_symlink() and store.is_dir(), message)
+    for path in store.iterdir():
+        skills.require(path.name == BUILTIN_STORE and not path.is_symlink(), message)
+        info = path.stat()
+        skills.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                       and info.st_size <= STORE_MAX_BYTES, message)
+        if os.name == "posix":
+            skills.require(info.st_uid == os.getuid() and info.st_mode & 0o022 == 0, message)
+        try:
+            data = skills.read_json(path)
+        except (ValueError, UnicodeError, RecursionError):
+            raise skills.Invalid("Registro integrado de plugins: JSON inválido") from None
+        skills.require(isinstance(data, dict) and set(data) == {"usage-rows-queued"},
+                       "Registro integrado de plugins: estructura desconocida")
+        # Only the outer key has been observed. Do not invent a schema for its value.
+        # Reject executable files and unknown keys, not arbitrary opaque usage data.
+        # This is a narrow compatibility check, not an authenticity guarantee.
+
+
 def config_directory(value, run):
     # Never silently reuse an inherited personal CLAUDE_CONFIG_DIR.
     raw = Path(value).expanduser() if value else run / "config"
@@ -148,8 +185,9 @@ def config_directory(value, run):
     skills.require(path.is_dir(), "Configuración inválida")
     if os.name == "posix":
         skills.require(path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o077 == 0, "Configuración debe pertenecer al usuario y tener permisos 0700")
-    for name in ("skills", "plugins", "agents", "commands", "hooks", "CLAUDE.md", "settings.json", "settings.local.json", ".mcp.json"):
+    for name in ("skills", "agents", "commands", "hooks", "CLAUDE.md", "settings.json", "settings.local.json", ".mcp.json"):
         skills.require(not (path / name).exists() and not (path / name).is_symlink(), "Configuración de prueba contiene extensiones o instrucciones: " + name)
+    validate_plugin_store(path)
     return path
 
 
@@ -214,6 +252,8 @@ def execute(run, meta, case, args):
     mode = turn_mode(help_text)
     env = child_environment(os.environ, config, args.max_turns, mode)
     version = subprocess.check_output([executable, "--version"], cwd=project, env=env, text=True, timeout=30).strip()
+    # Help/version may themselves create store metadata; recheck before execution.
+    validate_plugin_store(config)
     argv = command(executable, args.model, args.max_turns, args.budget, turn_flag=mode == "flag")
     write_json(evidence / "preflight.json", {"agent_version": version, "turn_limit_mode": mode,
                "requested_max_turns": args.max_turns, "turn_limit_verified": False,

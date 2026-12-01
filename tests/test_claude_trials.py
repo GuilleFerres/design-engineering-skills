@@ -117,3 +117,97 @@ class TrialTests(unittest.TestCase):
             run = Path(tmp).resolve()
             with self.assertRaises(skills.Invalid):
                 t.config_directory(run / "atlas" / "config", run)
+
+
+    def plugin_store(self, run, content=b'{"usage-rows-queued": []}'):
+        config = run / "config"
+        config.mkdir(mode=0o700)
+        store = config / "plugins" / "store"
+        store.mkdir(parents=True, mode=0o700)
+        path = store / t.BUILTIN_STORE
+        path.write_bytes(content)
+        path.chmod(0o600)
+        return config, path
+
+    def test_allow_observed_builtin_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run)
+            before = path.read_bytes()
+            self.assertEqual(t.config_directory(config, run), config)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_reject_external_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run)
+            (config / "plugins" / "cache").mkdir()
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_reject_unknown_store_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run)
+            (path.parent / "cc-plugin-agents-md_builtin-000000000000.json").write_text("{}")
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_reject_invalid_store_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run, b'{broken')
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_reject_unknown_store_keys(self):
+        for content in (b'{"usage-rows-queued": [], "instructions": "x"}', b'[]',
+                        b'{"usage-rows-queued": [], "usage-rows-queued": []}'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp).resolve()
+                config, path = self.plugin_store(run, content)
+                with self.assertRaises(skills.Invalid):
+                    t.config_directory(config, run)
+
+    def test_reject_store_symlinks(self):
+        for level in ("plugins", "store", "file"):
+            with self.subTest(level=level), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp).resolve()
+                config, path = self.plugin_store(run)
+                target = {"plugins": config / "plugins", "store": path.parent, "file": path}[level]
+                moved = run / "moved"
+                target.rename(moved)
+                target.symlink_to(moved, target_is_directory=level != "file")
+                with self.assertRaises(skills.Invalid):
+                    t.config_directory(config, run)
+
+    def test_reject_store_directory_disguised_as_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run)
+            path.unlink()
+            path.mkdir()
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_reject_oversized_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run, b" " * (t.STORE_MAX_BYTES + 1))
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_builtin_store_does_not_allow_personal_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run)
+            (config / "settings.json").write_text("{}")
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_allow_empty_plugin_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config, path = self.plugin_store(run)
+            path.unlink()
+            self.assertEqual(t.config_directory(config, run), config)

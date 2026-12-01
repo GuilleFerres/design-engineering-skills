@@ -27,3 +27,5 @@ Compatibilidad 2.1.333: ejecución local anterior aportada por el usuario, 35/35
 Analizador offline: test_trial_analysis.py añade 15 pruebas de correlación, trazas parciales, métricas, aislamiento y borradores sin calificación. Suite completa prevista: 58. Las 43 anteriores pasaron en el equipo del usuario en 0,203 s. Ejecutar python3 -m unittest discover -s tests -v y python3 scripts/trial_analysis.py /ruta/des-trial-XXX. No inicia agentes.
 
 Resultado local confirmado por el usuario (commit 5d020aa): 58/58 pruebas en 0,196 s, OK. Análisis offline de UI-REVIEW-POS completado sin incidencias y borrador aceptado estructuralmente por acceptance.py, con evaluación cualitativa todavía no verificada. Véase [estado](acceptance/STATUS.md).
+
+Regresión de configuración reutilizada: diez pruebas adicionales de almacenamiento integrado, JSON inválido/duplicado, rutas desconocidas, symlinks, tamaño y conservación de restricciones. Suite prevista: 68; las 58 anteriores se validaron localmente. Ejecutar unittest discover -s tests -v antes del siguiente piloto.

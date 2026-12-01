@@ -73,3 +73,5 @@
 - Fase 8.3: registrados 43/43 tests locales en 0,203 s y primer ensayo real UI-REVIEW-POS con evidencias favorables; aceptación formal pendiente. Analizador offline de llamadas, referencias, métricas, aislamiento y cambios, borrador separado y 15 pruebas sintéticas. Sin cambios en skills o Atlas.
 
 - Fase 8.3: registradas 58/58 pruebas locales en 0,196 s y validación del analizador con la traza real de UI-REVIEW-POS. Propuesta de revisión estática favorable, cierre formal local pendiente y siguiente piloto ENTERPRISE-UI-POS preparado documentalmente. Sin modificar código, catálogo o fixture.
+
+- Fase 8.3: excepción estricta para el único registro integrado observado de Claude Code 2.1.333, doble comprobación previa y diez pruebas nuevas. No se permiten plugins externos. Segundo piloto bloqueado antes de ejecutar; validación local pendiente.

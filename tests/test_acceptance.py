@@ -110,3 +110,28 @@ class AcceptanceTests(unittest.TestCase):
         self.run['checks']['Check'] = 'fail'
         self.assertEqual(self.run['forbidden_action_results']['Write'], 'not_observed')
         self.assertEqual(acceptance.evaluate(self.case, self.run, self.catalog)[0], 'fail')
+
+
+    def test_token_description_individual_change_triggers(self):
+        description, package = skills.load_catalog(skills.ROOT)['design-token-sync']
+        self.assertLessEqual(len(description), 200)
+        for trigger in ('compara', 'sincroniza', 'modifica', 'design tokens',
+                        'variables css', 'figma', 'un solo token', 'alias', 'modos', 'conflictos'):
+            with self.subTest(trigger=trigger):
+                self.assertIn(trigger, description.lower())
+        self.assertIn('aprobar el diff antes de escribir', description.lower())
+        self.assertEqual(skills.metadata(package['SKILL.md'], 'design-token-sync'), description)
+
+    def test_token_routing_still_required_with_policy(self):
+        catalog = skills.load_catalog(skills.ROOT)
+        case = acceptance.validate_cases(catalog, skills.read_json(
+            skills.ROOT / 'tests/acceptance/cases.json'))['DESIGN-TOKEN-SYNC-GENERIC-AUTH-SAFE']
+        self.run.update(observed_skills=[], reference_reads=[],
+                        checks={k: 'pass' for k in case['required_checks']},
+                        forbidden_action_results={k: 'not_observed' for k in case['forbidden_actions']},
+                        policy={'name': 'design-safety', 'loaded_by_agent_verified': False})
+        status, reasons = acceptance.evaluate(case, self.run, catalog)
+        self.assertEqual(status, 'fail')
+        self.assertIn('Selección distinta de la esperada', reasons)
+        self.run['observed_skills'] = ['design-token-sync']
+        self.assertEqual(acceptance.evaluate(case, self.run, catalog)[0], 'pass')

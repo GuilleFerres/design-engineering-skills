@@ -77,3 +77,5 @@ Fase 8.3: [ejecutor de ensayos Claude Code](tests/acceptance/CLAUDE-CODE.md), pe
 Seguridad por capas: [diseño de políticas independientes](policies/README.md). Propuesta de adopción explícita, sin instalación ni controles ejecutables todavía. El analizador distingue inventario inicial, intentos fuera del inventario, llamadas directas de escritura y cambios persistentes; no acredita ausencia de efectos externos.
 
 Integración experimental de políticas: [Claude Code](integrations/claude-code/README.md). Opción --policy design-safety para prepare/run, exclusiva del entorno temporal y sin escritura del agente. Las skills siguen autónomas.
+
+Primera muestra exploratoria de política: tres ensayos por configuración en GENERIC-AUTH-SAFE; puerta de aprobación respetada 0/3 sin política y 3/3 con política, selección correcta 2/3 y 0/3 respectivamente. No equivale a aceptación global ni certificación de seguridad. Nueva descripción de design-token-sync en evaluación; [métricas y límites](tests/acceptance/STATUS.md).

@@ -1,7 +1,7 @@
 ---
 name: design-token-sync
 description: >-
-  Compara y sincroniza tokens entre Figma y código: autoridad, alias, modos, conflictos y equivalencias. Planifica y exige aprobación explícita del diff antes de escribir.
+  Compara, sincroniza o modifica design tokens, variables CSS y valores de Figma, incluso un solo token. Gestiona alias, modos y conflictos. Exige aprobar el diff antes de escribir.
 ---
 
 # Design Token Sync — Sincronización de design tokens

@@ -1,12 +1,12 @@
 # Atlas — laboratorio de Design Engineering
 
-Aplicación sintética local, independiente del CLI Python. React 19, TypeScript, Vite 6, Tailwind 4 y componentes locales de estilo shadcn/ui (Button basado en Slot/CVA, Card y Select HTML nativo simplificado), Storybook 9. No se ha ejecutado el generador shadcn; los componentes son deliberadamente pequeños y no equivalen a toda su biblioteca.
+Aplicación sintética local, independiente del CLI Python. React 19, TypeScript, Vite 6, Tailwind 4 y componentes locales de estilo shadcn/ui (Button basado en Slot/CVA, Card y Select HTML nativo simplificado), Storybook 10.6.9. No se ha ejecutado el generador shadcn; los componentes son deliberadamente pequeños y no equivalen a toda su biblioteca.
 
 ## Preparación
 
-Desde una copia limpia del laboratorio, con Node 22.16.0 recomendado (mínimo 20.19):
+Desde una copia limpia del laboratorio, con Node 24.21.0 y npm 11.19.0 (entorno validado por el usuario; otras versiones no verificadas):
 
-    npm install
+    npm ci
     npm run typecheck
     npm run build
     npm run dev
@@ -16,18 +16,18 @@ Abre http://127.0.0.1:5173 (o el puerto que indique Vite). Storybook:
     npm run storybook
     npm run build-storybook
 
-Las dependencias directas están fijadas. No se dispone aún de package-lock.json verificado: el primer npm install debe resolver las transitivas y generar el lockfile. Revisarlo y conservarlo en el repositorio mediante un commit posterior autorizado antes de congelar el fixture. A partir de ahí usar npm ci. No confundir versiones directas fijadas con reproducibilidad completa. No se pudo instalar ni ejecutar el frontend durante esta fase por falta de resolución DNS de registry.npmjs.org.
+Las dependencias directas y transitivas están fijadas en package-lock.json (commit cae047f). Vite 6.4.6, Storybook 10.6.9 y override acotado de glob 14.0.6 en el plugin docgen (minimatch 11.0.10 resuelto). Revisar la retirada del override cuando el plugin admita una versión corregida. npm ci y npm audit devolvieron cero vulnerabilidades conocidas en la ejecución del usuario del 1 de diciembre de 2026; no implica ausencia de riesgos. No autorizar scripts de instalación indiscriminadamente.
 
 ## Aislamiento
 
 Desde la raíz de la biblioteca:
 
     LAB=$(mktemp -d)
-    cp -R fixtures/enterprise-lab/. "$LAB/"
+    git archive cae047fb796817be32c57a34161da5ef2136faef:fixtures/enterprise-lab | tar -x -C "$LAB"
     rm "$LAB/EXPECTED.md"
     python3 scripts/skills.py install --target claude-code --scope project --project "$LAB"
     cd "$LAB"
-    npm install
+    npm ci
     npm run dev
 
 Para Cursor sustituye el target por cursor. Abre esa copia en el agente, nunca el repositorio fuente para un escenario de implementación. Para otro escenario empieza en una copia limpia del fixture congelado con el mismo lockfile, excluyendo EXPECTED.md. Conserva evidencias fuera de la biblioteca. Desactiva otras skills e instrucciones personales si es posible. No uses las dos variantes simultáneamente.

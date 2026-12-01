@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 6 — las 14 skills refactorizadas. Versión de trabajo 2.0.0-alpha.6.** No es todavía una distribución instalable de las 14 skills. Las versiones originales siguen siendo las disponibles para uso operativo.
+**Estado: fase 7 — sistema de distribución implementado. Versión de trabajo 2.0.0-alpha.7.** Distribución experimental; aceptación funcional y publicación estable pendientes.
 
 ## Empezar
 
@@ -29,9 +29,21 @@ Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente
 4. La seguridad y las restricciones de escritura permanecen visibles en el archivo principal.
 5. No se inventan evidencias ni se confunde una inspección parcial con una validación completa.
 
-## Distribución futura
+## Distribución e instalación
 
-Se prevén ZIP individuales y un paquete completo, con metadatos estándar `name` y `description`, rutas relativas y sin dependencias entre skills. La instalación local deberá comprobarse en Claude Code y Cursor; la importación del ZIP completo deberá comprobarse en la aplicación de Claude. No instalar el repositorio fuente: contiene catorce SKILL.md de autoría con referencias locales pendientes de empaquetado.
+Requisito: Python 3.10+ (biblioteca estándar, sin pip ni npm). Ejecutar desde un checkout revisado:
+
+```bash
+python3 scripts/skills.py validate
+python3 -m unittest discover -s tests -v
+python3 scripts/skills.py build
+python3 scripts/skills.py install --target claude-code --dry-run
+python3 scripts/skills.py install --target claude-code
+```
+
+El ámbito por defecto es personal. Para Cursor utiliza `--target cursor`; para un proyecto, `--scope project --project /ruta/al/proyecto`. Usa `--skill nombre` repetidamente para seleccionar skills. `update` actualiza únicamente instalaciones gestionadas que no hayan cambiado localmente.
+
+Consulta [guía de distribución](scripts/README.md) y [pruebas](tests/README.md). No copies directamente los directorios fuente de `skills/`: usa los paquetes autónomos generados. El ZIP colectivo sirve para distribución manual, no se presupone que Claude web pueda importarlo como una única skill. Los ZIP individuales tienen la estructura indicada por Claude; la comprobación específica `validate --claude-app` falla actualmente porque las 14 descripciones superan el límite documentado de 200 caracteres. Se conservan sin modificación hasta revisar ese problema. La instalación funcional y la importación efectiva en los agentes quedan pendientes de aceptación.
 
 ## Roadmap
 
@@ -41,7 +53,7 @@ Se prevén ZIP individuales y un paquete completo, con metadatos estándar `name
 - [x] Refactorizar las tres skills de integración Figma y desarrollo.
 - [x] Refactorizar las cuatro skills de sistemas de diseño.
 - [x] Refactorizar las tres skills de calidad.
-- [ ] Implementar empaquetado, validación e instalación.
+- [x] Implementar empaquetado, validación e instalación.
 - [ ] Comparar comportamiento y consumo de contexto frente a la versión original.
 - [ ] Publicar 2.0.0 después de superar las pruebas de aceptación.
 

@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 2.0.0-alpha.7 — Fase 7
+
+- CLI Python sin dependencias externas para validar, empaquetar, instalar y actualizar.
+- 14 paquetes autónomos, ZIP individuales/colectivo reproducibles e índice de integridad; protección de instalaciones ajenas y modificaciones locales, simulación y rollback ante fallos ordinarios.
+- Añadida suite unittest y documentación de distribución; no se modifican las 14 skills ni referencias.
+- Comprobadas 13 pruebas con fixtures y cuatro skills reales en entorno temporal; prueba integral del checkout de 14 skills pendiente de ejecución local. No se han ejecutado los agentes reales.
+- Claude web documenta un límite de descripción de 200 caracteres, superado por las 14 skills actuales. Se incorpora validación específica que falla hasta resolverlo. No se publica release estable.
+
 ## 2.0.0-alpha.6 — Fase 6
 
 - Refactorizadas accessibility-review, responsive-review y visual-regression con tres manifiestos y referencias condicionales.

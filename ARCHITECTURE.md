@@ -18,16 +18,16 @@ El agente no debe recorrer todos los documentos al activar una skill. Cada enlac
 - `references/design/`, `patterns/`, `figma/`, `design-system/`, `testing/`: conocimiento especializado extraído en fase 2.
 - `templates/`: plantillas de autoría e informes; no se cargan automáticamente.
 - `workflows/`: coordinación opcional entre skills, nunca una dependencia.
-- `scripts/`, `tests/`: futura automatización y pruebas.
+- `scripts/`, `tests/`: CLI de distribución y pruebas automatizadas (Python 3.10+, stdlib).
 - `dist/`: salida generada, nunca fuente de edición; ignorada por Git.
 
 En fase 6 existen las catorce skills de autoría: cuatro de diseño, tres de integración Figma, cuatro de sistemas de diseño y tres de calidad. Sus enlaces locales se resuelven mediante manifest.json; los directorios fuente no son paquetes instalables.
 
-## Contrato de empaquetado (pendiente de implementar)
+## Contrato de empaquetado (implementado en fase 7)
 
-La fuente de cada skill futura tendrá un manifiesto de construcción separado del frontmatter estándar. El manifiesto declarará los recursos concretos de la raíz que necesita y sus destinos locales. El generador copiará SKILL.md, referencias, assets y scripts declarados a `dist/skills/<nombre>/`, sin enlaces simbólicos ni rutas que salgan del paquete. Los enlaces del SKILL.md apuntarán a esos destinos locales, no a la raíz del repositorio; durante autoría se validarán contra el manifiesto. Las referencias internas también deberán resolverse en el paquete. El generador fallará ante colisiones, destinos inseguros, referencias ausentes o nombres duplicados. No se distribuirán recursos no declarados.
+La fuente de cada skill tiene un manifiesto de construcción separado del frontmatter estándar. El manifiesto declara los recursos concretos de la raíz que necesita y sus destinos locales. El generador copia SKILL.md, referencias, assets y scripts declarados a `dist/skills/<nombre>/`, sin enlaces simbólicos ni rutas que salgan del paquete. Los enlaces del SKILL.md apuntarán a esos destinos locales, no a la raíz del repositorio; durante autoría se validarán contra el manifiesto. Las referencias internas también deberán resolverse en el paquete. El generador falla ante colisiones, destinos inseguros, referencias ausentes o nombres duplicados. No se distribuyen recursos no declarados.
 
-Formato de manifiesto v1 (JSON): schema_version: 1, name y resources (lista de objetos source y destination). source es relativo a la raíz del repositorio y destination al directorio del paquete. No forma parte del frontmatter ni se carga durante la ejecución. El empaquetador futuro deberá validar estas rutas.
+Formato de manifiesto v1 (JSON): schema_version: 1, name y resources (lista de objetos source y destination). source es relativo a la raíz del repositorio y destination al directorio del paquete. No forma parte del frontmatter ni se carga durante la ejecución. El empaquetador valida estas rutas.
 
 Ejemplo de correspondencia:
 
@@ -37,7 +37,17 @@ Destino: references/evidence-protocol.md
 Enlace en SKILL.md: references/evidence-protocol.md
 ```
 
-El ZIP individual contendrá `<nombre>/SKILL.md` y recursos locales; el ZIP colectivo contendrá los 14 directorios. La estructura exacta admitida por cada interfaz de importación se verificará antes de publicar. No depender de AGENTS.md de esta raíz en los paquetes. Las reglas imprescindibles se incorporarán de forma resumida al SKILL.md.
+El ZIP individual contiene `<nombre>/SKILL.md` y recursos locales; el ZIP colectivo contiene los 14 directorios. La estructura individual documentada por Claude se respeta; la importación real y las restricciones de descripciones se comprobarán antes de publicar. El colectivo no se presenta como importación masiva de Claude web. No depender de AGENTS.md de esta raíz en los paquetes. Las reglas imprescindibles se incorporarán de forma resumida al SKILL.md.
+
+## Implementación de distribución
+
+`scripts/skills.py` contiene validate, build, install y update. VERSION es la versión de distribución. El validador exige el catálogo completo, el subconjunto YAML de autoría actual (name y description: >-), manifiestos v1 estrictos, rutas relativas portables, recursos regulares sin symlinks, destinos únicos incluso sin distinguir mayúsculas y referencias Markdown alcanzables desde SKILL.md. Solo admite recursos de references/, assets/ y scripts/ hacia la misma categoría local. No es un parser YAML/Markdown general, no verifica anchors ni enlaces externos y no sustituye una auditoría de secretos.
+
+Build genera dist/skills/, dist/zips/ (14 ZIP individuales y uno colectivo) y dist/index.json (versión y SHA-256). Orden fijo, timestamps fijos y ZIP_STORED hacen reproducible la salida. No modifica README de dist ni otros archivos ajenos. Para reconstruir, exige que el árbol generado anterior coincida con su índice.
+
+Install/update construyen paquetes en memoria desde las fuentes validadas; no descargan ni ejecutan scripts de las skills. Los destinos estándar son .claude/skills y .cursor/skills, personales o de proyecto. El registro .design-engineering-skills-state.json vive junto a skills/, no dentro. Guarda versión y hashes de cada skill instalada. No adopta instalaciones ajenas, no sobrescribe cambios manuales y no elimina skills que desaparezcan del catálogo. --dry-run no escribe.
+
+La escritura usa staging en el mismo filesystem, bloqueo cooperativo y reversión de los movimientos ante excepciones ordinarias. No es una transacción global frente a procesos externos, apagados abruptos o manipulación maliciosa del registro; conservar copias de seguridad y evitar ediciones simultáneas. Si la reversión falla, se conserva staging para recuperación. No hay publicación automática ni cambios de CI.
 
 ## Convenciones
 

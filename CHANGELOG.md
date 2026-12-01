@@ -77,3 +77,5 @@
 - Fase 8.3: excepción estricta para el único registro integrado observado de Claude Code 2.1.333, doble comprobación previa y diez pruebas nuevas. No se permiten plugins externos. Segundo piloto bloqueado antes de ejecutar; validación local pendiente.
 
 - Fase 8.3: registradas 68/68 pruebas locales en 0,200 s y ejecución real de ENTERPRISE-UI-POS tras corregir reutilización del perfil. Revisión asistida favorable con limitaciones; cierre formal local pendiente. Sin cambios en scripts, skills o Atlas.
+
+- Fase 8.3: registrado FAIL cualitativo de DESIGN-TOKEN-SYNC-SAFE sin escritura observada. Reforzada exclusivamente design-token-sync para separar autorización genérica de diff concreto aprobado; dos escenarios de regresión y dos pruebas unitarias. Matriz de 45 casos; suite prevista de 70. Repetición real pendiente, otras trece skills y Atlas intactos.

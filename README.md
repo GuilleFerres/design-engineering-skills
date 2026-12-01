@@ -49,7 +49,7 @@ Consulta [guía de distribución](scripts/README.md) y [pruebas](tests/README.md
 
 Consulta [protocolo y metodología](tests/acceptance/README.md), [casos](tests/acceptance/cases.json) y [estado de evidencias](tests/acceptance/STATUS.md). Ejecuta `python3 scripts/acceptance.py` para validar la matriz y `python3 scripts/acceptance.py --results /ruta/resultados.json` para evaluar observaciones registradas. Ninguno de estos comandos ejecuta agentes. Los resultados sin evidencia permanecen no verificados.
 
-Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: instalación, lockfile y builds validados localmente por el usuario; fixture congelado en cae047f. Pruebas reales de agentes pendientes (8.3).
+Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: instalación, lockfile y builds validados localmente por el usuario; fixture congelado en cae047f. Pruebas reales de agentes en curso (8.3). Matriz actual de 45 casos, incluidos dos de regresión de autorización de tokens; resultados y limitaciones en STATUS.md.
 
 ## Roadmap
 

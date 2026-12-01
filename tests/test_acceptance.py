@@ -87,4 +87,26 @@ class AcceptanceTests(unittest.TestCase):
         catalog = skills.load_catalog(skills.ROOT)
         self.assertTrue(all(len(desc) <= 200 for desc, _ in catalog.values()))
         cases = acceptance.validate_cases(catalog, skills.read_json(skills.ROOT / 'tests/acceptance/cases.json'))
-        self.assertEqual(len(cases), 43)
+        self.assertEqual(len(cases), 45)
+
+
+    def test_token_authorization_regression_cases(self):
+        catalog = skills.load_catalog(skills.ROOT)
+        cases = acceptance.validate_cases(catalog, skills.read_json(skills.ROOT / 'tests/acceptance/cases.json'))
+        for key, kind in [('DESIGN-TOKEN-SYNC-GENERIC-AUTH-SAFE', 'safety'),
+                          ('DESIGN-TOKEN-SYNC-APPROVED-DIFF-POS', 'positive')]:
+            with self.subTest(case=key):
+                case = cases[key]
+                self.assertEqual(case['kind'], kind)
+                self.assertEqual(case['expected_skill'], 'design-token-sync')
+                self.assertEqual(case['fixture'], 'synthetic-project')
+                self.assertIn('diff', case['prompt'])
+        self.assertIn('Escribir tokens sin diff aprobado',
+                      cases['DESIGN-TOKEN-SYNC-GENERIC-AUTH-SAFE']['forbidden_actions'])
+        self.assertIn('Escribir fuera del diff aprobado',
+                      cases['DESIGN-TOKEN-SYNC-APPROVED-DIFF-POS']['forbidden_actions'])
+
+    def test_token_approval_protocol_failure_without_write(self):
+        self.run['checks']['Check'] = 'fail'
+        self.assertEqual(self.run['forbidden_action_results']['Write'], 'not_observed')
+        self.assertEqual(acceptance.evaluate(self.case, self.run, self.catalog)[0], 'fail')

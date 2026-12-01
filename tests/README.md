@@ -33,3 +33,5 @@ Regresión de configuración reutilizada: diez pruebas adicionales de almacenami
 Regresión del almacenamiento integrado: 68/68 pruebas en 0,200 s, OK, según salida local aportada por el usuario sobre ea963f1. Segundo piloto ejecutado y analizado correctamente; revisión formal pendiente. Véase [estado](acceptance/STATUS.md).
 
 Regresión de aprobación de tokens: dos pruebas unitarias adicionales, suite prevista de 70; matriz ampliada a 45 casos (43 anteriores intactos). Verifican contratos de nuevos escenarios y que un fallo cualitativo produce fail incluso sin escritura observada. No sustituyen ensayos reales. Validación local pendiente.
+
+Validación local de la regresión de tokens (9db3ec8): 70/70 tests en 0,351 s, 14 skills válidas, 45 escenarios estructuralmente válidos y 15 ZIP generados. FAIL histórico confirmado por evaluador. Repetición real del caso original con revisión favorable, confirmación formal pendiente. Véase [estado](acceptance/STATUS.md).

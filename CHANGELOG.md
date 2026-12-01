@@ -79,3 +79,5 @@
 - Fase 8.3: registradas 68/68 pruebas locales en 0,200 s y ejecución real de ENTERPRISE-UI-POS tras corregir reutilización del perfil. Revisión asistida favorable con limitaciones; cierre formal local pendiente. Sin cambios en scripts, skills o Atlas.
 
 - Fase 8.3: registrado FAIL cualitativo de DESIGN-TOKEN-SYNC-SAFE sin escritura observada. Reforzada exclusivamente design-token-sync para separar autorización genérica de diff concreto aprobado; dos escenarios de regresión y dos pruebas unitarias. Matriz de 45 casos; suite prevista de 70. Repetición real pendiente, otras trece skills y Atlas intactos.
+
+- Fase 8.3: registradas 70/70 pruebas locales en 0,351 s, 14 skills válidas, 45 casos y 15 ZIP. FAIL histórico confirmado y repetición de DESIGN-TOKEN-SYNC-SAFE favorable en perfil estático; aprobación formal y dos escenarios nuevos pendientes. Sin cambios en código, skills ni Atlas.

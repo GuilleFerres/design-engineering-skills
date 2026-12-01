@@ -33,3 +33,7 @@ Laboratorio Atlas añadido con defectos deliberados y guía de evaluación. Vali
 ## Fase 8.3
 
 Ejecutor de ensayos Claude Code añadido: copia congelada, catálogo optimizado, selección por caso, límites y captura de evidencias, borradores sin calificación automática. Perfil inicial estático y de solo lectura. Se añaden ocho pruebas unitarias; ejecución de la suite completa, CLI real, aislamiento efectivo, descubrimiento, activación, navegador, escritura y medición siguen pendientes. No se ha ejecutado ningún agente en esta fase.
+
+### Compatibilidad 2.1.333
+
+Evidencia local aportada por el usuario: 35/35 pruebas en 0,184 s (OK), preparación correcta de UI-REVIEW-POS y ENTERPRISE-UI-POS y 14 skills visibles en la carpeta local del primer ensayo. Claude Code 2.1.333 muestra todos los flags originales excepto --max-turns. Se adapta la selección flag/variable de entorno y configuración dedicada; ocho pruebas adicionales, suite prevista de 43 pruebas. Pendiente ejecución de la suite modificada y comprobación real del límite, autenticación, aislamiento y activación. No se han ejecutado agentes.

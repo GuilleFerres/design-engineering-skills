@@ -39,3 +39,15 @@ Revisar el transcript completo fuera del agente. Solo marcar activaciones cuando
 Para agregar ensayos, combinar manualmente las entradas runs de copias revisadas en un único documento schema_version 1, con sesiones distintas. No versionar logs, rutas personales ni datos sensibles; revisar antes de compartir. El operador elimina manualmente los directorios temporales tras conservar evidencia necesaria. No hay publicación automática.
 
 Documentación de CLI consultada: https://code.claude.com/docs/en/cli-reference y https://code.claude.com/docs/en/settings. Compatibilidad real, comportamiento de permisos y trazas pendientes de ejecutar localmente.
+
+## Compatibilidad CLI y configuración dedicada
+
+En Claude Code 2.1.333 el usuario observó 14 de los 15 flags originales en --help; --max-turns no aparece. El ejecutor exige todos los demás flags y elige --max-turns si figura como opción, o CLAUDE_CODE_MAX_TURNS en caso contrario. La documentación oficial https://code.claude.com/docs/en/env-vars describe la equivalencia y precedencia. Se elimina el valor heredado del límite en modo flag y se fija explícitamente en modo environment. preflight.json y execution.json registran el mecanismo y límite solicitado, no su cumplimiento efectivo. La alternativa debe comprobarse en la versión instalada; presupuesto y timeout permanecen activos.
+
+Cada run usa por defecto un directorio config nuevo y privado fuera de atlas/ y evidence/. Para reutilizar autenticación de un perfil de prueba, crea un directorio dedicado con permisos 0700 en el usuario/VM/contenedor de pruebas, autentícate allí mediante CLAUDE_CONFIG_DIR y revisa su contenido. Pasa explícitamente --config-dir /ruta/config-pruebas al ejecutor. No copiar credenciales del perfil habitual. Se rechazan HOME, ~/.claude, el perfil heredado de CLAUDE_CONFIG_DIR, el checkout, atlas/evidence y sus rutas protegidas, además de extensiones o archivos de configuración conocidos. No exportar CLAUDE_CONFIG_DIR al lanzar el ejecutor: pasar --config-dir en su lugar. El entorno hijo usa el mismo perfil para preflight y ejecución; no se modifica el entorno padre. Si la autenticación genera archivos de configuración rechazados, detener y revisar antes de continuar, no borrar indiscriminadamente. Los controles no son una sandbox ni garantizan que no existan otras fuentes de contexto; usar entorno de prueba realmente aislado. No registrar ni compartir credenciales.
+
+Ejemplo desde el entorno aislado:
+
+    python3 scripts/claude_trials.py run --case UI-REVIEW-POS --model MODELO_EXACTO --environment atlas-readonly-v1 --config-dir /ruta/config-pruebas --confirm-isolation
+
+No se ha ejecutado Claude para comprobar la alternativa.

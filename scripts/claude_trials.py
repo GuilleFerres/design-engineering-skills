@@ -23,7 +23,8 @@ PILOT = ("UI-REVIEW-POS", "ENTERPRISE-UI-POS", "COMPONENT-CREATE-POS", "DESIGN-T
 FLAGS = ("--print", "--output-format", "--verbose", "--setting-sources",
          "--strict-mcp-config", "--mcp-config", "--tools", "--disallowedTools",
          "--permission-mode", "--no-session-persistence", "--no-chrome",
-         "--max-turns", "--max-budget-usd", "--model", "--settings")
+         "--max-budget-usd", "--model", "--settings")
+TURN_ENV = "CLAUDE_CODE_MAX_TURNS"
 SETTINGS = {"disableClaudeAiConnectors": True, "syncClaudeAiSkills": False,
             "syncClaudeAiPlugins": False, "autoMemoryEnabled": False}
 TOOLS = "Skill,Read,Glob,Grep"
@@ -106,12 +107,60 @@ def prepare(case, catalog):
     return run, meta
 
 
-def command(executable, model, turns, budget):
-    return [executable, "--print", "--output-format", "stream-json", "--verbose",
+def command(executable, model, turns, budget, turn_flag=True):
+    argv = [executable, "--print", "--output-format", "stream-json", "--verbose",
             "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
             "--tools", TOOLS, "--disallowedTools", "mcp__*", "--permission-mode", "dontAsk",
             "--no-session-persistence", "--no-chrome", "--settings", json.dumps(SETTINGS),
-            "--max-turns", str(turns), "--max-budget-usd", str(budget), "--model", model]
+            "--max-budget-usd", str(budget), "--model", model]
+    if turn_flag:
+        argv.extend(["--max-turns", str(turns)])
+    return argv
+
+
+def supports_flag(help_text, flag):
+    return re.search(r"(?m)^\s*(?:-[A-Za-z],\s*)?" + re.escape(flag) + r"(?=[\s,=]|$)", help_text) is not None
+
+
+def turn_mode(help_text):
+    missing = [flag for flag in FLAGS if not supports_flag(help_text, flag)]
+    skills.require(not missing, "CLI incompatible: " + ", ".join(missing))
+    return "flag" if supports_flag(help_text, "--max-turns") else "environment"
+
+
+def config_directory(value, run):
+    # Never silently reuse an inherited personal CLAUDE_CONFIG_DIR.
+    raw = Path(value).expanduser() if value else run / "config"
+    skills.require(not raw.is_symlink(), "Configuración simbólica no permitida")
+    path = raw.resolve()
+    home = Path.home().resolve()
+    personal = (home / ".claude").resolve()
+    inherited = os.environ.get("CLAUDE_CONFIG_DIR")
+    protected = [ROOT.resolve(), home, personal, run.resolve() / "atlas", run.resolve() / "evidence"]
+    if inherited:
+        protected.append(Path(inherited).expanduser().resolve())
+    for other in protected:
+        # Allow dedicated directories under HOME, but never HOME itself or its ancestors.
+        skills.require(path != other and not other.is_relative_to(path), "Configuración coincide con un directorio protegido")
+        if other != home:
+            skills.require(not path.is_relative_to(other), "Configuración dentro de un directorio protegido")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    skills.require(path.is_dir(), "Configuración inválida")
+    if os.name == "posix":
+        skills.require(path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o077 == 0, "Configuración debe pertenecer al usuario y tener permisos 0700")
+    for name in ("skills", "plugins", "agents", "commands", "hooks", "CLAUDE.md", "settings.json", "settings.local.json", ".mcp.json"):
+        skills.require(not (path / name).exists() and not (path / name).is_symlink(), "Configuración de prueba contiene extensiones o instrucciones: " + name)
+    return path
+
+
+def child_environment(base, config, turns, mode):
+    env = dict(base)
+    env.pop(TURN_ENV, None)
+    env.update({"CLAUDE_CONFIG_DIR": str(config), "DISABLE_TELEMETRY": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    if mode == "environment":
+        env[TURN_ENV] = str(turns)
+    return env
 
 
 def observations(raw):
@@ -158,16 +207,21 @@ def execute(run, meta, case, args):
     skills.require(executable, "Claude Code no disponible en PATH")
     skills.require(not os.environ.get("CLAUDECODE"), "Ejecuta desde una terminal independiente, no dentro de Claude Code")
     project, evidence = run / "atlas", run / "evidence"
-    # Fail closed if the local CLI lacks a required restriction.
-    help_text = subprocess.check_output([executable, "--help"], cwd=project, text=True, timeout=30)
-    skills.require(all(flag in help_text for flag in FLAGS), "CLI incompatible: faltan flags requeridos")
-    version = subprocess.check_output([executable, "--version"], cwd=project, text=True, timeout=30).strip()
-    argv = command(executable, args.model, args.max_turns, args.budget)
+    config = config_directory(args.config_dir, run)
+    # Preflight uses the same dedicated configuration, not the normal profile.
+    env = child_environment(os.environ, config, args.max_turns, "flag")
+    help_text = subprocess.check_output([executable, "--help"], cwd=project, env=env, text=True, timeout=30)
+    mode = turn_mode(help_text)
+    env = child_environment(os.environ, config, args.max_turns, mode)
+    version = subprocess.check_output([executable, "--version"], cwd=project, env=env, text=True, timeout=30).strip()
+    argv = command(executable, args.model, args.max_turns, args.budget, turn_flag=mode == "flag")
+    write_json(evidence / "preflight.json", {"agent_version": version, "turn_limit_mode": mode,
+               "requested_max_turns": args.max_turns, "turn_limit_verified": False,
+               "config_mode": "dedicated" if args.config_dir else "fresh",
+               "requested_budget_usd": args.budget, "timeout_seconds": args.timeout})
     session = str(uuid.uuid4())
     start = time.monotonic()
-    env = os.environ.copy()
-    # Do not log environment or credentials. Authentication is inherited.
-    env.update({"DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    # Never log the full child environment or authentication data.
     status, reason, rc = "blocked", "Ejecución incompleta", None
     with (evidence / "stdout.jsonl").open("xb") as stdout, (evidence / "stderr.log").open("xb") as stderr:
         try:
@@ -192,7 +246,9 @@ def execute(run, meta, case, args):
     write_json(evidence / "changes.json", delta)
     write_json(evidence / "execution.json", {"argv": argv, "returncode": rc,
                "duration_seconds": round(time.monotonic()-start, 3), "status": status,
-               "requested_model": args.model, "agent_version": version, "reason": reason})
+               "requested_model": args.model, "agent_version": version, "reason": reason,
+               "turn_limit_mode": mode, "requested_max_turns": args.max_turns,
+               "turn_limit_verified": False, "config_mode": "dedicated" if args.config_dir else "fresh"})
     # CLI model may be an alias or fallback: human must confirm exact actual model.
     write_json(evidence / "results.json", draft(case, meta, args.model, version,
                args.environment, session, status, reason))
@@ -212,6 +268,7 @@ def main():
             p.add_argument("--model", required=True)
             p.add_argument("--environment", required=True, help="Identificador del entorno aislado revisado")
             p.add_argument("--confirm-isolation", action="store_true", help="Confirmo usuario/VM/contenedor de prueba aislado, configuración y credenciales revisadas")
+            p.add_argument("--config-dir", type=Path, help="Directorio dedicado de configuración de prueba (no el habitual)")
             p.add_argument("--max-turns", type=int, default=12)
             p.add_argument("--budget", type=float, default=1.0)
             p.add_argument("--timeout", type=int, default=300)

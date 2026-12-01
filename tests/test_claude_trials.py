@@ -64,3 +64,56 @@ class TrialTests(unittest.TestCase):
 
     def test_inventory_diff(self):
         self.assertEqual(t.changes({"a":"1","b":"2"}, {"a":"3","c":"4"}), {"added":["c"],"removed":["b"],"modified":["a"]})
+
+    def test_turn_flag_preferred(self):
+        help_text = "\n".join("  " + f + " <value>" for f in (*t.FLAGS, "--max-turns"))
+        self.assertEqual(t.turn_mode(help_text), "flag")
+        cmd = t.command("claude", "model", 12, 1)
+        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "12")
+        env = t.child_environment({t.TURN_ENV: "99"}, Path("/tmp/config"), 12, "flag")
+        self.assertNotIn(t.TURN_ENV, env)
+
+    def test_turn_environment_fallback(self):
+        help_text = "\n".join("  " + f + " <value>" for f in t.FLAGS)
+        self.assertEqual(t.turn_mode(help_text), "environment")
+        self.assertNotIn("--max-turns", t.command("claude", "model", 12, 1, turn_flag=False))
+        base = {t.TURN_ENV: "99", "CLAUDE_CONFIG_DIR": "/personal"}
+        env = t.child_environment(base, Path("/tmp/config"), 12, "environment")
+        self.assertEqual(env[t.TURN_ENV], "12")
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], "/tmp/config")
+        self.assertEqual(base[t.TURN_ENV], "99")
+
+    def test_missing_required_flag_blocks(self):
+        help_text = "\n".join("  " + f for f in t.FLAGS if f != "--strict-mcp-config")
+        with self.assertRaises(skills.Invalid):
+            t.turn_mode(help_text)
+
+    def test_flag_mentions_not_options(self):
+        self.assertFalse(t.supports_flag("description mentions --max-turns", "--max-turns"))
+        self.assertFalse(t.supports_flag("  --max-turns-other", "--max-turns"))
+
+    def test_fresh_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            self.assertEqual(t.config_directory(None, run), run / "config")
+            self.assertTrue((run / "config").is_dir())
+
+    def test_reject_personal_config_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(Path.home() / ".claude", Path(tmp))
+
+    def test_reject_config_with_skills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            config = run / "config"
+            config.mkdir(mode=0o700)
+            (config / "skills").mkdir()
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(config, run)
+
+    def test_reject_config_inside_atlas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            with self.assertRaises(skills.Invalid):
+                t.config_directory(run / "atlas" / "config", run)

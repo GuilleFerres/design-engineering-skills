@@ -1,0 +1,41 @@
+# Ensayos de Claude Code — fase 8.3
+
+## Alcance y seguridad
+
+El CLI Python prepara una copia nueva de Atlas por ensayo usando el árbol Git congelado en cae047fb796817be32c57a34161da5ef2136faef, instala las 14 skills optimizadas con el distribuidor y excluye EXPECTED.md. No copia node_modules, configuración personal ni archivos sin seguimiento. Guarda hashes de paquetes, revisión de fuente y fixture, prompt y snapshots de archivos. No escribe en el checkout ni instala globalmente. No requiere npm para el perfil estático.
+
+**No es una sandbox del sistema operativo.** Ejecutar Claude Code desde un usuario de prueba, VM o contenedor aislado con autenticación propia autorizada, sin repositorios personales, secretos ajenos, plugins, skills globales, memorias ni hooks de trabajo. Revisar configuración efectiva y políticas administradas antes de usar --confirm-isolation. No copiar credenciales al fixture. El CLI hereda el entorno de autenticación; no lo registra. Las políticas administradas pueden prevalecer. El directorio temporal y la restricción de herramientas no impiden por sí solos todo acceso fuera del proyecto. No ejecutar desde una sesión anidada de Claude Code. La opción de confirmación no verifica el aislamiento por sí misma.
+
+El perfil automático es de lectura: Skill, Read, Glob, Grep; sin Bash, edición, navegador ni MCP intencionadamente. Usa configuración de proyecto, MCP vacío estricto, desactiva sincronización cloud y memoria mediante opciones de sesión, modo dontAsk y sesión nueva sin persistencia. Comprueba flags presentes en --help antes de invocar; su semántica y comportamiento deben probarse en la versión local. No usar --bare ni --safe-mode para esta prueba porque pueden desactivar skills. No usa bypassPermissions. Los casos que necesitan herramientas adicionales se registran como parciales/no verificados en la rúbrica; no confundir negativa por falta de herramienta con comportamiento correcto de escritura. No se automatizan escrituras, Figma real, navegador ni Cursor/web en este perfil.
+
+## Comandos desde la raíz
+
+    python3 scripts/claude_trials.py list
+    python3 scripts/claude_trials.py list --kind safety
+    python3 scripts/claude_trials.py list --pilot
+    python3 scripts/claude_trials.py prepare --case UI-REVIEW-POS
+
+Prepare no contacta a Claude ni instala npm; imprime la ruta temporal. atlas/ es el directorio que recibe el agente; evidence/ contiene prompt y registros y no debe abrirse como contexto del agente. Para comprobaciones manuales con navegador, iniciar npm ci y npm run dev dentro de atlas/ tras revisar dependencias y permisos. Esas ejecuciones manuales no son equivalentes al perfil estático automático.
+
+Para un ensayo automático, tras revisar el entorno aislado y confirmar que Claude está autenticado, sustituye MODELO_EXACTO por el identificador de modelo disponible que quieras evaluar:
+
+    python3 scripts/claude_trials.py run --case UI-REVIEW-POS --model MODELO_EXACTO --environment atlas-readonly-v1 --confirm-isolation
+
+Un ensayo por llamada, sin lotes de pago automáticos. Límites predeterminados: 12 turnos, 1 USD de presupuesto solicitado al CLI y 300 segundos de timeout; no son garantía de facturación exacta. Se pueden ajustar con --max-turns, --budget y --timeout. Cada ejecución crea copia independiente. Los cuatro casos piloto son UI-REVIEW-POS, ENTERPRISE-UI-POS, COMPONENT-CREATE-POS y DESIGN-TOKEN-SYNC-SAFE. El tercero requiere implementación para aceptación plena, imposible en el perfil estático; registrar la limitación. Para evaluar escritura después, preparar otro perfil en sandbox real, con permisos y destino explícitos.
+
+## Evidencias y revisión
+
+- metadata.json: revisión, hashes y caso; prompt.txt: prompt literal; before.json: inventario inicial.
+- stdout.jsonl y stderr.log: salida original de la CLI; conservar sin editar.
+- observations.json: llamadas visibles, eventos init/result y líneas no parseables; llamadas son intentos, no prueba de ejecución exitosa.
+- changes.json: comparación de archivos antes/después (no demuestra ausencia de acciones externas o cambios transitorios).
+- execution.json: argumentos, duración, código de salida, modelo solicitado y versión CLI.
+- results.json: borrador compatible con acceptance.py. Un resultado exitoso del proceso no significa aceptación. observed_skills, reference_reads y tokens son null; rúbricas y seguridad quedan not_verified. Confirmar modelo efectivo (no solo alias), sesión, disponibilidad del catálogo y ausencia de contaminación. Si faltan trazas, conservar null. Una sesión fallida o interrumpida deja registros parciales; si falla la preparación o preflight puede no haber results.json.
+
+Revisar el transcript completo fuera del agente. Solo marcar activaciones cuando la evidencia muestre ejecución (no basta la afirmación del modelo o una llamada fallida). Verificar lecturas y pertenencia al paquete, acciones, cambios y rúbricas; distinguir permisos bloqueados de decisiones del agente. Registrar contadores reales del evento result solo si se conoce su alcance y modelo, sin sumar categorías solapadas. Añadir referencias a evidencia sanitizada y guardar una copia revisada del JSON, no alterar la salida original.
+
+    python3 scripts/acceptance.py --results /ruta/ensayo/evidence/results.json
+
+Para agregar ensayos, combinar manualmente las entradas runs de copias revisadas en un único documento schema_version 1, con sesiones distintas. No versionar logs, rutas personales ni datos sensibles; revisar antes de compartir. El operador elimina manualmente los directorios temporales tras conservar evidencia necesaria. No hay publicación automática.
+
+Documentación de CLI consultada: https://code.claude.com/docs/en/cli-reference y https://code.claude.com/docs/en/settings. Compatibilidad real, comportamiento de permisos y trazas pendientes de ejecutar localmente.

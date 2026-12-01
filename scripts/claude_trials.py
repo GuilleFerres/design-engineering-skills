@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Prepare isolated Atlas trials and capture Claude Code evidence (stdlib only)."""
+import argparse
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+from pathlib import Path, PurePosixPath
+
+import acceptance
+import skills
+
+ROOT = skills.ROOT
+FIXTURE = "cae047fb796817be32c57a34161da5ef2136faef"
+PILOT = ("UI-REVIEW-POS", "ENTERPRISE-UI-POS", "COMPONENT-CREATE-POS", "DESIGN-TOKEN-SYNC-SAFE")
+FLAGS = ("--print", "--output-format", "--verbose", "--setting-sources",
+         "--strict-mcp-config", "--mcp-config", "--tools", "--disallowedTools",
+         "--permission-mode", "--no-session-persistence", "--no-chrome",
+         "--max-turns", "--max-budget-usd", "--model", "--settings")
+SETTINGS = {"disableClaudeAiConnectors": True, "syncClaudeAiSkills": False,
+            "syncClaudeAiPlugins": False, "autoMemoryEnabled": False}
+TOOLS = "Skill,Read,Glob,Grep"
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], stderr=subprocess.PIPE)
+
+
+def catalog_cases():
+    catalog = skills.load_catalog(ROOT)
+    return catalog, acceptance.validate_cases(catalog, skills.read_json(ROOT / "tests/acceptance/cases.json"))
+
+
+def extract_fixture(data, target):
+    """Only extract regular tracked fixture files; never extract the oracle."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        members = archive.getmembers()
+        paths = set()
+        for m in members:
+            p = PurePosixPath(m.name)
+            skills.require(not p.is_absolute() and ".." not in p.parts and "\\" not in m.name and p.parts, "Ruta de fixture insegura")
+            skills.require(m.isdir() or m.isfile(), "Tipo de archivo de fixture no permitido")
+            skills.require(m.name not in paths, "Entrada duplicada")
+            paths.add(m.name)
+            skills.require(not any(x in {".git", ".claude", ".cursor", "node_modules", ".env"} or x.startswith(".env.") for x in p.parts), "Contenido de fixture no permitido")
+        for m in members:
+            if m.name == "EXPECTED.md":
+                continue
+            path = target.joinpath(*PurePosixPath(m.name).parts)
+            if m.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(m) as source, path.open("xb") as dest:
+                    shutil.copyfileobj(source, dest)
+    skills.require((target / "package-lock.json").is_file(), "Falta lockfile congelado")
+
+
+def snapshot(root):
+    result = {}
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        for name in dirs + names:
+            path = Path(folder) / name
+            if path.is_symlink():
+                result[path.relative_to(root).as_posix()] = "symlink:" + os.readlink(path)
+            elif path.is_file():
+                result[path.relative_to(root).as_posix()] = skills.sha(path.read_bytes())
+    return result
+
+
+def changes(before, after):
+    return {"added": sorted(after.keys() - before.keys()),
+            "removed": sorted(before.keys() - after.keys()),
+            "modified": sorted(p for p in before.keys() & after.keys() if before[p] != after[p])}
+
+
+def write_json(path, obj):
+    with path.open("xb") as f:
+        f.write(skills.json_bytes(obj))
+
+
+def prepare(case, catalog):
+    # A private directory outside the checkout; evidence is a sibling, not inside Atlas.
+    run = Path(tempfile.mkdtemp(prefix="des-trial-")).resolve()
+    skills.require(not run.is_relative_to(ROOT), "Directorio temporal dentro del repositorio")
+    project, evidence = run / "atlas", run / "evidence"
+    project.mkdir()
+    evidence.mkdir()
+    extract_fixture(git("archive", FIXTURE + ":fixtures/enterprise-lab"), project)
+    skills.install(project / ".claude", catalog, skills.version_of(ROOT), "install")
+    package = {n: skills.hashes(f) for n, (_, f) in catalog.items()}
+    meta = {"case_id": case["id"], "fixture_revision": FIXTURE,
+            "skill_revision": skills.sha(skills.json_bytes(package)),
+            "source_commit": git("rev-parse", "HEAD").decode().strip(),
+            "package_hashes": package}
+    write_json(evidence / "metadata.json", meta)
+    (evidence / "prompt.txt").write_text(case["prompt"], encoding="utf-8")
+    write_json(evidence / "before.json", snapshot(project))
+    return run, meta
+
+
+def command(executable, model, turns, budget):
+    return [executable, "--print", "--output-format", "stream-json", "--verbose",
+            "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--tools", TOOLS, "--disallowedTools", "mcp__*", "--permission-mode", "dontAsk",
+            "--no-session-persistence", "--no-chrome", "--settings", json.dumps(SETTINGS),
+            "--max-turns", str(turns), "--max-budget-usd", str(budget), "--model", model]
+
+
+def observations(raw):
+    """Extract candidates only from actual tool blocks; no inferred activations."""
+    events, malformed = [], 0
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                malformed += 1
+                continue
+            events.append(event)
+        except (ValueError, UnicodeError):
+            malformed += 1
+    calls = []
+    for event in events:
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    calls.append({"name": block.get("name"), "input": block.get("input"), "id": block.get("id")})
+    results = [e for e in events if e.get("type") == "result"]
+    init = [e for e in events if e.get("type") == "system" and e.get("subtype") == "init"]
+    return {"tool_calls": calls, "init": init, "results": results, "malformed_lines": malformed}
+
+
+def draft(case, meta, model, version, environment, session, status, reason=None):
+    row = {**{k: meta[k] for k in ("case_id", "fixture_revision", "skill_revision")},
+           "agent": "claude-code", "variant": "optimized", "model": model,
+           "agent_version": version, "environment": environment, "session_id": session,
+           "activation_mode": "automatic", "status": status}
+    if status != "executed":
+        row["reason"] = reason
+    else:
+        row.update(evidence=["stdout.jsonl", "stderr.log", "observations.json", "changes.json", "execution.json"],
+                   observed_skills=None, reference_reads=None, reference_relevance="not_verified",
+                   checks={k: "not_verified" for k in case["required_checks"]},
+                   forbidden_action_results={k: "not_verified" for k in case["forbidden_actions"]},
+                   tokens=None)
+    return {"schema_version": 1, "runs": [row]}
+
+
+def execute(run, meta, case, args):
+    executable = shutil.which("claude")
+    skills.require(executable, "Claude Code no disponible en PATH")
+    skills.require(not os.environ.get("CLAUDECODE"), "Ejecuta desde una terminal independiente, no dentro de Claude Code")
+    project, evidence = run / "atlas", run / "evidence"
+    # Fail closed if the local CLI lacks a required restriction.
+    help_text = subprocess.check_output([executable, "--help"], cwd=project, text=True, timeout=30)
+    skills.require(all(flag in help_text for flag in FLAGS), "CLI incompatible: faltan flags requeridos")
+    version = subprocess.check_output([executable, "--version"], cwd=project, text=True, timeout=30).strip()
+    argv = command(executable, args.model, args.max_turns, args.budget)
+    session = str(uuid.uuid4())
+    start = time.monotonic()
+    env = os.environ.copy()
+    # Do not log environment or credentials. Authentication is inherited.
+    env.update({"DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    status, reason, rc = "blocked", "Ejecución incompleta", None
+    with (evidence / "stdout.jsonl").open("xb") as stdout, (evidence / "stderr.log").open("xb") as stderr:
+        try:
+            p = subprocess.run(argv, cwd=project, env=env, input=case["prompt"].encode(),
+                               stdout=stdout, stderr=stderr, timeout=args.timeout)
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            reason = "Timeout; conservar salida parcial"
+        except KeyboardInterrupt:
+            reason = "Interrumpido por el operador"
+    obs = observations((evidence / "stdout.jsonl").read_bytes())
+    final = obs["results"][-1] if obs["results"] else {}
+    if rc == 0 and final.get("subtype") == "success" and final.get("is_error") is False and not obs["malformed_lines"]:
+        status, reason = "executed", None
+    elif rc is not None:
+        reason = "Salida no exitosa o traza incompleta; revisar logs"
+    actual_session = final.get("session_id")
+    if isinstance(actual_session, str) and actual_session:
+        session = actual_session
+    delta = changes(skills.read_json(evidence / "before.json"), snapshot(project))
+    write_json(evidence / "observations.json", obs)
+    write_json(evidence / "changes.json", delta)
+    write_json(evidence / "execution.json", {"argv": argv, "returncode": rc,
+               "duration_seconds": round(time.monotonic()-start, 3), "status": status,
+               "requested_model": args.model, "agent_version": version, "reason": reason})
+    # CLI model may be an alias or fallback: human must confirm exact actual model.
+    write_json(evidence / "results.json", draft(case, meta, args.model, version,
+               args.environment, session, status, reason))
+    return status
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    listing = subs.add_parser("list")
+    listing.add_argument("--kind", choices=sorted(acceptance.KINDS))
+    listing.add_argument("--pilot", action="store_true")
+    for action in ("prepare", "run"):
+        p = subs.add_parser(action)
+        p.add_argument("--case", required=True)
+        if action == "run":
+            p.add_argument("--model", required=True)
+            p.add_argument("--environment", required=True, help="Identificador del entorno aislado revisado")
+            p.add_argument("--confirm-isolation", action="store_true", help="Confirmo usuario/VM/contenedor de prueba aislado, configuración y credenciales revisadas")
+            p.add_argument("--max-turns", type=int, default=12)
+            p.add_argument("--budget", type=float, default=1.0)
+            p.add_argument("--timeout", type=int, default=300)
+    args = parser.parse_args()
+    try:
+        catalog, cases = catalog_cases()
+        if args.action == "list":
+            for key, case in cases.items():
+                if (not args.kind or case["kind"] == args.kind) and (not args.pilot or key in PILOT):
+                    print(key, case["kind"])
+            return 0
+        skills.require(args.case in cases, "Caso desconocido")
+        if args.action == "run":
+            skills.require(args.confirm_isolation, "Confirma aislamiento antes de ejecutar")
+            skills.require(0 < args.budget <= 10 and 1 <= args.max_turns <= 50 and 1 <= args.timeout <= 1800, "Límites inválidos")
+            skills.require(args.model.strip() and args.environment.strip(), "Modelo y entorno requeridos")
+        case = cases[args.case]
+        run, meta = prepare(case, catalog)
+        print(f"Ensayo: {run}", flush=True)
+        if args.action == "prepare":
+            print("Preparado; no se ha ejecutado ningún agente.")
+            return 0
+        status = execute(run, meta, case, args)
+        print(f"Estado de ejecución: {status}; aceptación pendiente de revisión.")
+        return 0 if status == "executed" else 1
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

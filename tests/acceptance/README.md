@@ -61,3 +61,5 @@ El evaluador calcula ahorro porcentual pareado = (total original - total optimiz
 - Progressive disclosure: lecturas pertinentes, dentro del paquete, sin carga indiscriminada. No se inventan trazas.
 - Tokens: pares comparables medidos, cobertura y limitaciones explícitas; si una plataforma no ofrece medición, requiere decisión de aceptación documentada.
 - Release: revisión humana y autorización expresa, sin merge automático.
+
+Para preparar y ejecutar ensayos locales de Claude Code en fase 8.3, seguir [guía del ejecutor](CLAUDE-CODE.md). El perfil inicial no cubre escritura, navegador ni Figma real; no sustituye las puertas de aceptación.

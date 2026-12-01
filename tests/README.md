@@ -19,3 +19,5 @@ El comando validate --claude-app verifica el límite de descripción; no prueba 
 En fase 8 se ejecutaron 25 pruebas de fixtures (13 de distribución y 12 del evaluador) con éxito, en 0,038 s. Se verificaron los hashes del código ejecutado frente al árbol preparado. Las dos pruebas integrales del catálogo real no se ejecutaron en ese entorno (sin acceso de clonación). Ejecutar las 27 pruebas sobre el checkout actualizado; véase [estado](acceptance/STATUS.md).
 
 Resultado posterior aportado por el usuario: 27/27 pruebas en 0,185 s; validate --claude-app correcto, 15 ZIP y 43 casos válidos. El laboratorio de aceptación está en [fixtures/enterprise-lab](../fixtures/enterprise-lab/README.md); su validación frontend queda pendiente.
+
+Fase 8.3: test_claude_trials.py añade ocho pruebas de extracción, aislamiento lógico, flags, captura y borradores. Ejecutar unittest discover -s tests -v (35 pruebas previstas). No inicia Claude ni consume tokens. Véase [guía](acceptance/CLAUDE-CODE.md).

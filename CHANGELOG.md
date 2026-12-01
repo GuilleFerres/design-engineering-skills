@@ -63,3 +63,7 @@
 - Reservados directorios para fases posteriores.
 - No se han modificado las 14 skills originales ni creado versiones activas 2.0.
 - Pendientes: recuperar la versión española exacta de ui-review, migración, scripts, pruebas funcionales y medición de consumo.
+
+### Fase 8.3 — preparación de ensayos Claude Code
+
+- CLI de preparación/ejecución individual con fixture congelado, restricciones de herramientas, límites y registros originales; ocho pruebas unitarias añadidas. No se modifica ninguna skill ni Atlas. Ejecución real y aceptación pendientes.

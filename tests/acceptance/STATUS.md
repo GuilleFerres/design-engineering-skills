@@ -29,3 +29,7 @@ El entorno temporal no puede clonar GitHub por resolución DNS. Las dos pruebas 
 ## Fase 8.2
 
 Laboratorio Atlas añadido con defectos deliberados y guía de evaluación. Validación local aportada por el usuario: Node 24.21.0, npm 11.19.0; actualización a Vite 6.4.6 y Storybook 10.6.9, override de glob 14.0.6 y resolución de minimatch 11.0.10. Typecheck correcto, build Vite en 668 ms y build Storybook correcto (preview 2,49 s) tras el override. npm ci instaló 193 paquetes, npm audit informó 0 vulnerabilidades el 1 de diciembre de 2026. Persisten avisos de install-scripts y tamaño de chunks; no se modificaron permisos. Commit cae047f confirmado en GitHub con package.json y package-lock.json. El usuario confirma haber completado los pasos finales; no hay captura de las stories ni prueba de navegador independiente. Fase 8.2 cerrada a nivel de preparación técnica; comprobación visual detallada y ejecución de agentes pendientes en 8.3. Usar copias aisladas del fixture congelado y excluir EXPECTED.md.
+
+## Fase 8.3
+
+Ejecutor de ensayos Claude Code añadido: copia congelada, catálogo optimizado, selección por caso, límites y captura de evidencias, borradores sin calificación automática. Perfil inicial estático y de solo lectura. Se añaden ocho pruebas unitarias; ejecución de la suite completa, CLI real, aislamiento efectivo, descubrimiento, activación, navegador, escritura y medición siguen pendientes. No se ha ejecutado ningún agente en esta fase.

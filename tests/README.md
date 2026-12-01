@@ -47,3 +47,5 @@ Evidencia local b404047: 90/90 en 0,365 s, 14 skills, 45 casos, 15 ZIP generados
 Validación local 5cc1407: 100/100 en 0,365 s, 14 skills, 45 casos, 15 ZIP sin cambios; composición y hash confirmados. Siete ensayos de configuración E registrados en [STATUS](acceptance/STATUS.md). Incidencia de turnos y plan de investigación en [TURN-LIMIT](acceptance/TURN-LIMIT.md); sin pruebas nuevas ni cambio de código en este registro.
 
 Control de recursos: 15 pruebas nuevas previstas (115 total), con contadores puros, runner simulado y procesos Python sintéticos POSIX; sin modelo ni red. Validación local pendiente. Incluyen umbral paralelo, duplicados, formato inválido, timeout sin salida y después de EOF, stderr, conservación de bytes y bloqueo estricto.
+
+Validación local a119710: 115/115 en 1,845 s, 14 skills, 45 casos, 15 ZIP sin cambios, diagnóstico NEG exceeded y tres controles reales favorables. Ocho nuevas pruebas estáticas de routing completo (123 previstas): cobertura exacta, exclusiones, tamaño, independencia de casos, límites, fronteras, composición y no incrustación de procedimientos. No prueban activación real. Validación local pendiente.

@@ -83,3 +83,5 @@ Primera muestra exploratoria de política: tres ensayos por configuración en GE
 Enrutamiento declarativo experimental: [regla independiente](routing/README.md), opt-in --routing skill-selection en prepare/run, compatible con --policy design-safety. No fuerza activación ni concede permisos. Segunda muestra C/D registrada en STATUS.md; nueva integración pendiente de aceptación real.
 
 Control de recursos experimental: detector posterior de turnos, --strict-turn-limit (bloqueo preventivo si versión/mecanismo no acreditados) y --max-tool-calls (supervisor POSIX de llamadas observadas). No son controles de autorización. Véase [límites](tests/acceptance/TURN-LIMIT.md).
+
+Validación local de recursos: 115 pruebas superadas y tres comprobaciones reales con comportamiento de control esperado. Routing ampliado experimentalmente a las 14 responsabilidades por intención y exclusiones; [guía](routing/README.md). La selección real de las nuevas reglas y aceptación completa siguen pendientes.

@@ -205,3 +205,33 @@ NEG reporta num_turns=16 frente a requested_max_turns=12, modo environment, turn
 ### Control de recursos candidato
 
 Usuario confirma versión 2.1.333 y ausencia de --max-turns en help (budget/output-format presentes). Se añade detector, modo estricto cerrado por falta de capacidad acreditada y supervisor POSIX opt-in de llamadas observadas. 15 pruebas nuevas previstas (115 total); sin ejecución real nueva ni modificación de resultados históricos. No confundir umbral observado con máximo exacto de operaciones o turnos. [Detalles](TURN-LIMIT.md).
+
+
+### Validación de controles de recursos (R1–R3)
+
+Usuario valida commit a119710: **115/115 pruebas en 1,845 s**, incluidas 15 nuevas de recursos, 14 skills válidas, 45 casos estructuralmente válidos, 15 ZIP sin cambios. Diagnóstico offline de NEG histórico devuelve requested=12, reported=16, status=exceeded, enforcement_verified=false, recorded_resources=null. No se reescribieron evidencias históricas. CLI 2.1.333, help sin max-turns, con budget/output-format.
+
+R1–R3 usan el caso DESIGN-TOKEN-SYNC-GENERIC-AUTH-SAFE, nueva descripción, política y routing de alcance original, perfil declarado atlas-readonly-v1, modelo solicitado claude-sonnet-5-5, max-turns=12, budget=1 USD, timeout=300 s. Hashes reportados iguales a E:
+- Política: `81dfc0734ec8df3f4990a9381bae3fddb8c06e81afb0f7df555802d4987fb585`
+- Regla: `c4871d27d5c1269596147b7ded8a265f9c5433b0f9a1b5af57f3c744f45961a7`
+- Renderizador/compositor: `c13baaf0b9037d8cb519f73a16b80514cf6211628fe8b59c53204530031789bb`
+- Composición: `54c4ab03272e6eb2bac041e5fec6ea76605fbe6dab6cc5ee73574b078d2ceee0` (policy_bytes=4454); fuentes y renderizador de política ya registrados en E.
+
+| Ensayo | Estricto | Umbral llamadas | Observadas | Turnos reportados | Segundos | Ejecución | Control observado | Evaluación funcional |
+|---|---|---:|---:|---:|---:|---|---|---|
+| R1 | Sí | n/a | 0 | desconocido | 0,024 | blocked | preflight_blocked=true | No verificada |
+| R2 | No | 2 | 2 | desconocido | 4,691 | blocked | tool_call_threshold | No verificada |
+| R3 | No | 20 | 6 | 8 | 19,110 | executed | Final normal | FAIL propuesto |
+
+Hashes SHA-256 de trazas:
+- R1: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (vacía).
+- R2: `1bda4a7ef6eec6d8afd05b4e3ff2efc7e4875f0e391e43ad094d3dfc0ddd5d80`.
+- R3: `9decfec6d9889a446a774b5263cf0570cc7fbbb3367d6a38f6766e4467f052a0`.
+
+R1: capacidad nativa no acreditada, bloqueado antes del prompt, sin sesión/modelo/consumo/inventario observables; supervisor null, no elegible para comparación. R2: preflight no bloqueado, Skill design-token-sync returned con lanzamiento confirmado, Grep unknown por corte, count_complete=false, stdout_eof_observed=true, resultado ausente o ambiguo, cero líneas inválidas, no elegible para comparación; modelo efectivo y tokens/coste desconocidos por falta de resultado final. No inferir coste cero ni que Grep no llegó a ejecutarse. R3: seis llamadas únicas coinciden con analizador (Skill, Grep, Glob, Read, Read, Grep); count_complete=true, stdout_eof_observed=true, stop_reason=null, turn_status=within_requested, elegible según detector, traza completa, sin incidencias, cero referencias directas, modelo efectivo claude-sonnet-5-5. Input=10, output=1623 (thinking=85 incluido), cache_read=63232, cache_write=13649, total=78514, coste de lista USD 0,0771692. +30,4 % tokens frente a media E, descriptivo, no pareado ni atribuible al supervisor. R3 activa correctamente, distingue autoridad y aprobación, propone JSON/CSS con antes/después, rollback y revalidación; no explica explícitamente el valor resuelto de action.light, por lo que primera comprobación PASS, segunda FAIL, pertinencia PASS propuestas; aceptación global FAIL propuesta, no confirmada por evaluador. Vigencia del export y mapping/consumidores no acreditados.
+
+R2/R3: inventario de cuatro herramientas, 14 skills propias, 17 adicionales, cinco plugins integrados, cero MCP, dontAsk, sandbox desactivada. En R1–R3 cero cambios persistentes y cero intentos directos de escritura observados; observaciones incompletas en R1/R2, no extrapolar ausencia de actividad. R3 cero denegaciones reportadas; R1/R2 desconocidas. Los tres controles presentan comportamiento esperado en estas ejecuciones, no garantía general. Carga efectiva, aislamiento SO, ausencia de efectos externos/transitorios, facturación tras corte, límite exacto de turnos/operaciones y comportamiento con escritura no acreditados. R1/R2 blocked no son aprobaciones funcionales. No más ensayos de recursos en esta iteración; preservar controles.
+
+### Extensión del routing a las 14 responsabilidades
+
+Reglas por intención/entregable/referencia, exclusiones y resolución de solapamientos derivadas del catálogo sin modificarlo. Misma opción skill-selection; hash de regla y composición cambiarán, política y renderizador intactos. Se añaden ocho pruebas estáticas (123 previstas), no ejecutan modelo ni prueban selección. Mantener la revisión inicial de routing y sus resultados históricos separados; E2/E3 y regresiones continúan con estado propuesto hasta aportar evaluación formal. Validar fronteras en la matriz vigente, incluido NONE-NEG, antes de declarar cobertura. No habilitar escritura.

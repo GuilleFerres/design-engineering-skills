@@ -93,3 +93,5 @@
 - Fase 8.3: registradas 100/100 pruebas locales en 0,365 s, hashes de composición, tres ensayos E y cuatro regresiones con métricas y estado formal/propuesto. Incidencia NEG 16/12 turnos y diseño de límite efectivo documentados; sin cambios de código ni ampliación de permisos.
 
 - Fase 8.3: detector de exceso de turnos, bloqueo estricto si capacidad nativa no acreditada y supervisor POSIX opcional --max-tool-calls. Evidencia parcial, contextos de recursos separados, diagnóstico offline y 15 pruebas sintéticas previstas. Sin cambios en permisos, skills, políticas, routing, Atlas ni matriz.
+
+- Fase 8.3: registradas 115/115 pruebas en 1,845 s, diagnóstico histórico 16/12 y tres controles R1–R3 con hashes, métricas y límites; R3 FAIL funcional propuesto. Extendido routing declarativo a 14 responsabilidades con exclusiones y desempates; ocho pruebas estáticas nuevas (123 previstas). Skills, políticas, catálogo, adaptadores, recursos, permisos, Atlas y matriz intactos. Aceptación real pendiente.

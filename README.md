@@ -72,4 +72,4 @@ Se propone SemVer para la distribución completa. Los cambios incompatibles de c
 
 Consulta [trazabilidad](references/EXTRACTION.md) para mantenimiento y los índices de [design](references/design/README.md), [patterns](references/patterns/README.md), [figma](references/figma/README.md), [design-system](references/design-system/README.md) y [testing](references/testing/README.md). Las catorce skills refactorizadas enlazan directamente solo a recursos pertinentes. Consulta [migración de fases 3 a 6](skills/MIGRATION.md).
 
-Fase 8.3: [ejecutor de ensayos Claude Code](tests/acceptance/CLAUDE-CODE.md), perfil estático de solo lectura; ejecución real pendiente.
+Fase 8.3: [ejecutor de ensayos Claude Code](tests/acceptance/CLAUDE-CODE.md), perfil estático de solo lectura; primer ensayo realizado, revisión formal pendiente. Analizar una traza existente con python3 scripts/trial_analysis.py /ruta/des-trial-XXX sin ejecutar Claude.

@@ -51,3 +51,21 @@ Ejemplo desde el entorno aislado:
     python3 scripts/claude_trials.py run --case UI-REVIEW-POS --model MODELO_EXACTO --environment atlas-readonly-v1 --config-dir /ruta/config-pruebas --confirm-isolation
 
 No se ha ejecutado Claude para comprobar la alternativa.
+
+
+## Análisis offline de ensayos existentes
+
+Desde la raíz, después de un run (también funciona con registros anteriores):
+
+    python3 scripts/trial_analysis.py /ruta/des-trial-XXX
+    python3 scripts/acceptance.py --results /ruta/des-trial-XXX/evidence/results.review.json
+
+El analizador usa stdout.jsonl, metadata.json, execution.json, changes.json, results.json y la definición local del caso. No llama a Claude, no utiliza red, no lee archivos indicados por el modelo y no toca Atlas. Conserva los originales. Genera analysis.json (resumen estructurado y SHA-256 de la traza) y results.review.json (borrador). Una repetición con salidas idénticas no escribe; si existen salidas distintas, aborta sin sobrescribir. Guarda la revisión humana en otro archivo, por ejemplo results.final.json.
+
+Correlaciona tool_use y tool_result por ID y orden, distingue errores explícitos y resultados ausentes/ambiguos. Solo reconoce activación cuando Skill devuelve el marcador Launching skill correspondiente. Una llamada Read con resultado de texto y sin error explícito se registra como lectura observada; no garantiza comprensión ni exhaustividad. Los resultados sin is_error explícito se interpretan como devueltos, no como certificación. Las búsquedas Glob/Grep no cuentan como lecturas directas de referencias; pueden devolver fragmentos. Las rutas se clasifican léxicamente respecto al cwd original, no se siguen symlinks ni se abre contenido externo. Se conserva el nombre de la skill junto a cada referencia en el informe y se contrasta con package_hashes histórico. Las activaciones externas al catálogo o referencias de otra skill no se ocultan en el informe; el borrador conserva null cuando el esquema actual no puede representarlas inequívocamente.
+
+Solo rellena hechos de una traza completa (un init y un result final exitoso, sesión consistente, código de salida cero, sin líneas inválidas ni correlaciones ambiguas). El modelo efectivo se obtiene cuando init y modelUsage coinciden en un único modelo. Si hay varios, informa candidatos y no sustituye el alias en el borrador. Tokens acumulados: input_tokens + cache_creation_input_tokens + cache_read_input_tokens + output_tokens de result.usage; si falta un contador, null. No suma thinking_tokens ni desgloses de creación de caché, ni vuelve a sumar modelUsage. El coste total_cost_usd es una métrica reportada, no necesariamente facturación. No supone cumplimiento del límite de turnos por terminar por debajo de él.
+
+El informe registra skills descubiertas, extras, herramientas, servidores MCP, plugins, modo de permisos, sandbox declarado y recuento de cambios persistentes. No atribuye procedencia a todas las skills extras ni acredita aislamiento de SO. No publica contenidos de respuestas de herramientas, entorno ni credenciales; los nombres de herramientas y rutas de referencias aún requieren revisión antes de compartir. No autentica la traza ni prueba ausencia de efectos transitorios o externos.
+
+El borrador mantiene los criterios cualitativos, pertinencia de referencias y seguridad como not_verified incluso con hechos confirmados; nunca aprueba automáticamente. La revisión debe evaluar el informe y la traza original, confirmar alcance y modelo, valorar los defectos del informe de diseño y decidir si la falta de sandbox o navegador limita el ensayo. Los datos no observados siguen pendientes. No copiar registros privados al repositorio.

@@ -69,3 +69,5 @@
 - CLI de preparación/ejecución individual con fixture congelado, restricciones de herramientas, límites y registros originales; ocho pruebas unitarias añadidas. No se modifica ninguna skill ni Atlas. Ejecución real y aceptación pendientes.
 
 - Compatibilidad 2.1.333: registrados 35/35 tests locales en 0,184 s y dos entornos preparados; fallback CLAUDE_CODE_MAX_TURNS, perfil dedicado CLAUDE_CONFIG_DIR y ocho pruebas adicionales. Cumplimiento real del límite y ejecución pendientes.
+
+- Fase 8.3: registrados 43/43 tests locales en 0,203 s y primer ensayo real UI-REVIEW-POS con evidencias favorables; aceptación formal pendiente. Analizador offline de llamadas, referencias, métricas, aislamiento y cambios, borrador separado y 15 pruebas sintéticas. Sin cambios en skills o Atlas.

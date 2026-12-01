@@ -23,3 +23,5 @@ Resultado posterior aportado por el usuario: 27/27 pruebas en 0,185 s; validate 
 Fase 8.3: test_claude_trials.py añade ocho pruebas de extracción, aislamiento lógico, flags, captura y borradores. Ejecutar unittest discover -s tests -v (35 pruebas previstas). No inicia Claude ni consume tokens. Véase [guía](acceptance/CLAUDE-CODE.md).
 
 Compatibilidad 2.1.333: ejecución local anterior aportada por el usuario, 35/35 en 0,184 s y preparación de dos ensayos correcta. Se añaden ocho pruebas de fallback, preflight y configuración dedicada; ejecutar suite completa (43 previstas). No consumen tokens ni invocan Claude.
+
+Analizador offline: test_trial_analysis.py añade 15 pruebas de correlación, trazas parciales, métricas, aislamiento y borradores sin calificación. Suite completa prevista: 58. Las 43 anteriores pasaron en el equipo del usuario en 0,203 s. Ejecutar python3 -m unittest discover -s tests -v y python3 scripts/trial_analysis.py /ruta/des-trial-XXX. No inicia agentes.

@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 
 import acceptance
 import skills
+import trial_resources
 import importlib.util
 
 ROOT = skills.ROOT
@@ -221,12 +222,17 @@ def observations(raw):
                 malformed += 1
                 continue
             events.append(event)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             malformed += 1
     calls = []
     for event in events:
         if event.get("type") == "assistant":
-            for block in event.get("message", {}).get("content", []):
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                malformed += 1
+                continue
+            for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     calls.append({"name": block.get("name"), "input": block.get("input"), "id": block.get("id")})
     results = [e for e in events if e.get("type") == "result"]
@@ -275,31 +281,56 @@ def execute(run, meta, case, args):
     validate_plugin_store(config)
     trial_routing.verify(project, meta, trial_policy)
     argv = command(executable, args.model, args.max_turns, args.budget, turn_flag=mode == "flag")
+    strict = args.strict_turn_limit
+    max_calls = args.max_tool_calls
+    blocked_reason = trial_resources.preflight_reason(strict, version, mode, max_calls)
+    resource_request = {"strict_turn_limit": strict, "max_tool_calls": max_calls,
+                        "native_capability_verified": trial_resources.native_verified(version, mode)}
     write_json(evidence / "preflight.json", {"agent_version": version, "turn_limit_mode": mode,
                "requested_max_turns": args.max_turns, "turn_limit_verified": False,
                "config_mode": "dedicated" if args.config_dir else "fresh",
                "requested_budget_usd": args.budget, "timeout_seconds": args.timeout,
+               "resource_request": resource_request, "resource_block_reason": blocked_reason,
                "policy": meta.get("policy"),
                **{k: meta[k] for k in ("routing", "instruction_context") if k in meta}})
     session = str(uuid.uuid4())
     start = time.monotonic()
     # Never log the full child environment or authentication data.
-    status, reason, rc = "blocked", "Ejecución incompleta", None
+    status, reason, rc = "blocked", blocked_reason or "Ejecución incompleta", None
+    supervision = None
+    interrupted = False
     with (evidence / "stdout.jsonl").open("xb") as stdout, (evidence / "stderr.log").open("xb") as stderr:
-        try:
-            p = subprocess.run(argv, cwd=project, env=env, input=case["prompt"].encode(),
-                               stdout=stdout, stderr=stderr, timeout=args.timeout)
-            rc = p.returncode
-        except subprocess.TimeoutExpired:
-            reason = "Timeout; conservar salida parcial"
-        except KeyboardInterrupt:
-            reason = "Interrumpido por el operador"
+        if blocked_reason is None:
+            try:
+                if max_calls is None:
+                    p = subprocess.run(argv, cwd=project, env=env, input=case["prompt"].encode(),
+                                       stdout=stdout, stderr=stderr, timeout=args.timeout)
+                    rc = p.returncode
+                else:
+                    rc, stop, supervision = trial_resources.supervise(
+                        argv, project, env, case["prompt"].encode(),
+                        stdout, stderr, args.timeout, max_calls)
+                    if stop is not None:
+                        interrupted, reason = True, "Supervisor: " + stop
+            except subprocess.TimeoutExpired:
+                interrupted, reason = True, "Timeout; conservar salida parcial"
+            except KeyboardInterrupt:
+                interrupted, reason = True, "Interrumpido por el operador"
+            except OSError:
+                interrupted, reason = True, "Error de ejecución; conservar salida parcial"
     obs = observations((evidence / "stdout.jsonl").read_bytes())
-    final = obs["results"][-1] if obs["results"] else {}
-    if rc == 0 and final.get("subtype") == "success" and final.get("is_error") is False and not obs["malformed_lines"]:
-        status, reason = "executed", None
-    elif rc is not None:
-        reason = "Salida no exitosa o traza incompleta; revisar logs"
+    final = obs["results"][-1] if len(obs["results"]) == 1 else {}
+    turns = trial_resources.turn_status(args.max_turns, final.get("num_turns"))
+    if blocked_reason is None and not interrupted:
+        if rc == 0 and final.get("subtype") == "success" and final.get("is_error") is False and not obs["malformed_lines"]:
+            status, reason = "executed", None
+            if strict and turns["status"] != "within_requested":
+                status, reason = "blocked", "Límite estricto incumplido o contador desconocido"
+        elif rc is not None:
+            reason = "Salida no exitosa o traza incompleta; revisar logs"
+    resources = {"request": resource_request, "turns": turns, "supervisor": supervision,
+                 "preflight_blocked": blocked_reason is not None,
+                 "eligible_for_resource_comparison": status == "executed" and turns["status"] == "within_requested"}
     actual_session = final.get("session_id")
     if isinstance(actual_session, str) and actual_session:
         session = actual_session
@@ -311,11 +342,17 @@ def execute(run, meta, case, args):
                "requested_model": args.model, "agent_version": version, "reason": reason,
                "turn_limit_mode": mode, "requested_max_turns": args.max_turns,
                "turn_limit_verified": False, "config_mode": "dedicated" if args.config_dir else "fresh",
+               "resources": resources,
                "policy": meta.get("policy"),
                **{k: meta[k] for k in ("routing", "instruction_context") if k in meta}})
     # CLI model may be an alias or fallback: human must confirm exact actual model.
-    write_json(evidence / "results.json", draft(case, meta, args.model, version,
-               args.environment, session, status, reason))
+    result = draft(case, meta, args.model, version, args.environment, session, status, reason)
+    row = result["runs"][0]
+    row["resources"] = resources
+    # Distinguish all new resource contexts from historical runs; unknown/excess
+    # totals stay in raw/analysis, not in paired acceptance token comparisons.
+    row["environment"] += "|resources:" + skills.sha(skills.json_bytes(resource_request))
+    write_json(evidence / "results.json", result)
     return status
 
 
@@ -338,6 +375,10 @@ def main():
             p.add_argument("--confirm-isolation", action="store_true", help="Confirmo usuario/VM/contenedor de prueba aislado, configuración y credenciales revisadas")
             p.add_argument("--config-dir", type=Path, help="Directorio dedicado de configuración de prueba (no el habitual)")
             p.add_argument("--max-turns", type=int, default=12)
+            p.add_argument("--strict-turn-limit", action="store_true",
+                           help="Bloquea si no hay límite nativo acreditado")
+            p.add_argument("--max-tool-calls", type=int,
+                           help="Supervisor POSIX: detener al observar este número de llamadas")
             p.add_argument("--budget", type=float, default=1.0)
             p.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
@@ -353,6 +394,8 @@ def main():
             skills.require(args.confirm_isolation, "Confirma aislamiento antes de ejecutar")
             skills.require(0 < args.budget <= 10 and 1 <= args.max_turns <= 50 and 1 <= args.timeout <= 1800, "Límites inválidos")
             skills.require(args.model.strip() and args.environment.strip(), "Modelo y entorno requeridos")
+            skills.require(args.max_tool_calls is None or 1 <= args.max_tool_calls <= 1000,
+                           "Presupuesto de herramientas inválido")
         case = cases[args.case]
         run, meta = prepare(case, catalog, args.policy, args.routing)
         print(f"Ensayo: {run}", flush=True)

@@ -45,3 +45,5 @@ Validación local de 0aaf5f6: 88/88 en 0,279 s, 14 skills, 45 casos y 15 ZIP sin
 Evidencia local b404047: 90/90 en 0,365 s, 14 skills, 45 casos, 15 ZIP generados. Diez pruebas nuevas de composición/enrutamiento y evidencia (100 previstas): cuatro configuraciones, hashes, destinos existentes/simbólicos, alteraciones, contexto separado, conservación de prompt/paquetes y ausencia de activación inferida. Ejecución local pendiente.
 
 Validación local 5cc1407: 100/100 en 0,365 s, 14 skills, 45 casos, 15 ZIP sin cambios; composición y hash confirmados. Siete ensayos de configuración E registrados en [STATUS](acceptance/STATUS.md). Incidencia de turnos y plan de investigación en [TURN-LIMIT](acceptance/TURN-LIMIT.md); sin pruebas nuevas ni cambio de código en este registro.
+
+Control de recursos: 15 pruebas nuevas previstas (115 total), con contadores puros, runner simulado y procesos Python sintéticos POSIX; sin modelo ni red. Validación local pendiente. Incluyen umbral paralelo, duplicados, formato inválido, timeout sin salida y después de EOF, stderr, conservación de bytes y bloqueo estricto.

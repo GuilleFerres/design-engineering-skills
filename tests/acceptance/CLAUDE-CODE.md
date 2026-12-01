@@ -117,3 +117,7 @@ Ambas opciones independientes, desactivadas por defecto; mismo archivo temporal,
 ## Incidencia del límite de turnos
 
 NEG de configuración E reportó 16 turnos frente a 12 solicitados (modo environment). El fallback no puede considerarse un límite efectivo; turn_limit_verified permanece false. La aceptación funcional y los límites presupuestarios deben mantenerse separados. Véase [investigación y plan](TURN-LIMIT.md). No se modifica la ejecución en esta revisión ni se habilita escritura.
+
+## Controles de recursos opcionales
+
+--max-turns sigue siendo solicitud best effort por defecto; resources.turns informa exceeded/within_requested/unknown, sin certificar enforcement. --strict-turn-limit bloquea antes del prompt si capacidad nativa no acreditada (registro vacío en esta revisión; también bloquea si aparece el flag). --max-tool-calls N (1–1000) activa supervisor POSIX; detiene al observar N bloques tool_use únicos, incluso si hay llamadas paralelas en el mismo evento. No equivale a máximo exacto de herramientas ejecutadas. Conserva stdout/stderr parciales, delta, observaciones y razón. Interrupción o formato desconocido bloquean aceptación. Para excesos best effort, conservar revisión funcional pero excluir tokens del borrador de comparación; métricas raw/analysis conservadas. Contexto de recursos separado de histórico. Offline: python3 scripts/trial_analysis.py RUTA --resources-only, no escribe evidencia. Ver [contrato y límites](TURN-LIMIT.md).

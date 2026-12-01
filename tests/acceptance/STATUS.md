@@ -201,3 +201,7 @@ Medias E (solo E1–E3, mismo caso): 60.211,67 tokens, 7,33 turnos, 5,33 llamada
 ### Incidencia del límite de turnos
 
 NEG reporta num_turns=16 frente a requested_max_turns=12, modo environment, turn_limit_verified=false. La ejecución terminó con éxito del CLI; esto no acredita cumplimiento de límite. El contador supera el valor solicitado por cuatro, sin prueba de equivalencia semántica entre turnos del CLI y bloques de herramientas ni de soporte de CLAUDE_CODE_MAX_TURNS. Conservar evidencia y evaluación funcional separadas de validez presupuestaria. No reinterpretar retroactivamente ni reescribir resultados. Investigación y plan: [TURN-LIMIT.md](TURN-LIMIT.md). No ampliar permisos.
+
+### Control de recursos candidato
+
+Usuario confirma versión 2.1.333 y ausencia de --max-turns en help (budget/output-format presentes). Se añade detector, modo estricto cerrado por falta de capacidad acreditada y supervisor POSIX opt-in de llamadas observadas. 15 pruebas nuevas previstas (115 total); sin ejecución real nueva ni modificación de resultados históricos. No confundir umbral observado con máximo exacto de operaciones o turnos. [Detalles](TURN-LIMIT.md).

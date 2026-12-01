@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import skills
 import acceptance
+import trial_resources
 
 READ_TOOLS = {"Skill", "Read", "Glob", "Grep"}
 
@@ -221,6 +222,7 @@ def analyze(raw, metadata, execution, delta):
     cost_basis = next(iter(actual_models.values())).get("costBasis") if model else None
     return {"schema_version": 1, "case_id": metadata["case_id"], "trace_sha256": skills.sha(raw),
             **{k: metadata[k] for k in ("policy", "routing", "instruction_context") if k in metadata},
+            **({"resources": execution["resources"]} if "resources" in execution else {}),
             "complete": complete, "malformed_lines": malformed, "issues": issues,
             "activation_or_read_uncertain": uncertain,
             "calls": summarized, "activated_skills": sorted(activated),
@@ -274,7 +276,8 @@ def review_draft(original, report, meta, case):
     if report["complete"] and report["model"]:
         row["model"] = report["model"]
     if report["complete"] and report["tokens"] is not None:
-        row["tokens"] = report["tokens"]
+        if "resources" not in report or report["resources"].get("eligible_for_resource_comparison") is True:
+            row["tokens"] = report["tokens"]
     if report["complete"] and not report["activation_or_read_uncertain"]:
         names = report["activated_skills"]
         # The existing acceptance schema permits only catalog skills. Extra activations
@@ -291,6 +294,8 @@ def review_draft(original, report, meta, case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trial", type=Path, help="Directorio des-trial-* existente")
+    parser.add_argument("--resources-only", action="store_true",
+                        help="Diagnóstico de recursos sin modificar evidencias, también histórico")
     parser.add_argument("--activity-only", action="store_true",
                         help="Muestra actividad de herramientas sin escribir ni modificar evidencias")
     args = parser.parse_args()
@@ -301,6 +306,13 @@ def main():
         raw = skills.regular(evidence / "stdout.jsonl")
         execution = skills.read_json(evidence / "execution.json")
         delta = skills.read_json(evidence / "changes.json")
+        if args.resources_only:
+            events, malformed = parse_trace(raw)
+            finals = [e for e in events if e.get("type") == "result"]
+            reported = finals[0].get("num_turns") if len(finals) == 1 and not malformed else None
+            print(json.dumps({"turns": trial_resources.turn_status(execution.get("requested_max_turns"), reported),
+                              "recorded_resources": execution.get("resources")}, ensure_ascii=False, indent=2))
+            return 0
         if args.activity_only:
             report = analyze(raw, meta, execution, delta)
             print(json.dumps(report["tool_activity"], ensure_ascii=False, indent=2))

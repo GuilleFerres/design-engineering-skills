@@ -75,3 +75,7 @@ Adaptador declarativo inicial en integrations/claude-code/: renderiza fuentes ce
 ## Enrutamiento declarativo experimental
 
 Capa opcional independiente en [routing/](routing/README.md): selecciona por objetivo, no por ID de escenario ni coincidencia incidental. Primera regla para design-token-sync; no carga cuerpos de skills permanentemente. Adaptador compone política y regla en un único CLAUDE.md temporal, política primero, con hashes individuales y de composición. Conserva bytes del modo política sola y control sin archivo. No modifica permisos, distribución ni fuente de Atlas. Selección sigue siendo automática asistida por instrucciones; no es clasificación determinista ni prueba de carga. Evaluar separadamente antes de extender.
+
+## Control de recursos del laboratorio
+
+scripts/trial_resources.py separa detección de turnos reportados, verificación de capacidad nativa y supervisor opcional POSIX de bloques tool_use. El runner conserva evidencia parcial y distingue contexto de recursos para comparaciones. El registro de capacidades nativas está vacío hasta prueba real por versión; modo estricto falla cerrado. El supervisor detiene al observar umbral, no media ejecución de herramientas ni garantiza turnos, coste o efectos remotos. No altera autorización, paquetes o fixture.

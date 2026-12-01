@@ -91,3 +91,5 @@
 - Fase 8.3: registradas 90/90 pruebas en 0,365 s y seis ensayos C/D con evaluaciones propuestas y limitaciones. Enrutamiento declarativo independiente --routing skill-selection, composición con política, hashes y diez pruebas nuevas (100 previstas). Skills, políticas, Atlas, matriz y perfil intactos; aceptación real pendiente.
 
 - Fase 8.3: registradas 100/100 pruebas locales en 0,365 s, hashes de composición, tres ensayos E y cuatro regresiones con métricas y estado formal/propuesto. Incidencia NEG 16/12 turnos y diseño de límite efectivo documentados; sin cambios de código ni ampliación de permisos.
+
+- Fase 8.3: detector de exceso de turnos, bloqueo estricto si capacidad nativa no acreditada y supervisor POSIX opcional --max-tool-calls. Evidencia parcial, contextos de recursos separados, diagnóstico offline y 15 pruebas sintéticas previstas. Sin cambios en permisos, skills, políticas, routing, Atlas ni matriz.

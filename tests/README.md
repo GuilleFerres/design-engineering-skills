@@ -29,3 +29,5 @@ Analizador offline: test_trial_analysis.py añade 15 pruebas de correlación, tr
 Resultado local confirmado por el usuario (commit 5d020aa): 58/58 pruebas en 0,196 s, OK. Análisis offline de UI-REVIEW-POS completado sin incidencias y borrador aceptado estructuralmente por acceptance.py, con evaluación cualitativa todavía no verificada. Véase [estado](acceptance/STATUS.md).
 
 Regresión de configuración reutilizada: diez pruebas adicionales de almacenamiento integrado, JSON inválido/duplicado, rutas desconocidas, symlinks, tamaño y conservación de restricciones. Suite prevista: 68; las 58 anteriores se validaron localmente. Ejecutar unittest discover -s tests -v antes del siguiente piloto.
+
+Regresión del almacenamiento integrado: 68/68 pruebas en 0,200 s, OK, según salida local aportada por el usuario sobre ea963f1. Segundo piloto ejecutado y analizado correctamente; revisión formal pendiente. Véase [estado](acceptance/STATUS.md).

@@ -75,3 +75,5 @@
 - Fase 8.3: registradas 58/58 pruebas locales en 0,196 s y validación del analizador con la traza real de UI-REVIEW-POS. Propuesta de revisión estática favorable, cierre formal local pendiente y siguiente piloto ENTERPRISE-UI-POS preparado documentalmente. Sin modificar código, catálogo o fixture.
 
 - Fase 8.3: excepción estricta para el único registro integrado observado de Claude Code 2.1.333, doble comprobación previa y diez pruebas nuevas. No se permiten plugins externos. Segundo piloto bloqueado antes de ejecutar; validación local pendiente.
+
+- Fase 8.3: registradas 68/68 pruebas locales en 0,200 s y ejecución real de ENTERPRISE-UI-POS tras corregir reutilización del perfil. Revisión asistida favorable con limitaciones; cierre formal local pendiente. Sin cambios en scripts, skills o Atlas.

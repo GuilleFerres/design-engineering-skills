@@ -115,3 +115,72 @@ class AnalysisTests(unittest.TestCase):
         self.final["modelUsage"]["alias"] = self.final["modelUsage"].pop("exact")
         self.assertEqual(self.report()["model"], "exact")
         self.assertEqual(self.report()["cost_basis"], "list")
+
+
+    def test_outside_inventory_failed_edits(self):
+        self.events[-1:-1] = [
+            self.call("3", "Edit", {"file_path": "/tmp/atlas/token.json"}),
+            self.ret("3", "Unavailable", True),
+            self.call("4", "Edit", {"file_path": "/tmp/atlas/style.css"}),
+            self.ret("4", "Unavailable", True)]
+        r = self.report()
+        t = r["tool_activity"]
+        self.assertTrue(r["complete"])
+        self.assertIsNone(r["permission_denials_count"])
+        self.assertEqual(len(t["outside_inventory_calls"]), 2)
+        self.assertEqual(len(t["outside_read_profile_calls"]), 2)
+        self.assertEqual(t["direct_write_attempt_counts"], {"returned": 0, "error": 2, "unknown": 0})
+        self.assertFalse(t["persistent_changes_observed"])
+        self.assertNotIn("file_path", json.dumps(t))
+
+    def test_available_write_is_still_outside_read_profile(self):
+        self.init["tools"].append("Edit")
+        self.events[-1:-1] = [self.call("3", "Edit", {}), self.ret("3", "OK")]
+        t = self.report()["tool_activity"]
+        self.assertEqual(t["outside_inventory_calls"], [])
+        self.assertEqual(len(t["outside_read_profile_calls"]), 1)
+        self.assertEqual(t["direct_write_attempt_counts"]["returned"], 1)
+        self.assertFalse(t["persistent_changes_observed"])
+        self.assertFalse(t["write_attribution_verified"])
+
+    def test_changes_without_write_call(self):
+        self.delta["modified"] = ["file"]
+        t = self.report()["tool_activity"]
+        self.assertTrue(t["persistent_changes_observed"])
+        self.assertEqual(t["direct_write_attempts"], [])
+        self.assertFalse(t["write_attribution_verified"])
+
+    def test_missing_inventory_not_empty(self):
+        del self.init["tools"]
+        t = self.report()["tool_activity"]
+        self.assertIsNone(t["available_tools"])
+        self.assertIsNone(t["outside_inventory_calls"])
+
+    def test_partial_delta_unknown(self):
+        del self.delta["modified"]
+        t = self.report()["tool_activity"]
+        self.assertIsNone(t["persistent_changes_observed"])
+        self.delta["added"] = ["file"]
+        self.assertTrue(self.report()["tool_activity"]["persistent_changes_observed"])
+
+    def test_indirect_tools_not_direct_writes(self):
+        self.events[-1:-1] = [self.call("3", "Bash", {}), self.ret("3", "OK"),
+                              self.call("4", "mcp__test__update", {}), self.ret("4", "OK")]
+        t = self.report()["tool_activity"]
+        self.assertEqual(t["direct_write_attempts"], [])
+        self.assertEqual([r["name"] for r in t["other_potential_effect_calls"]],
+                         ["Bash", "mcp__test__update"])
+        self.assertFalse(t["absence_of_external_or_transient_effects_verified"])
+
+    def test_incomplete_trace_keeps_observed_attempt(self):
+        self.events.insert(-1, self.call("3", "Write", {}))
+        t = self.report()["tool_activity"]
+        self.assertFalse(t["observations_complete"])
+        self.assertEqual(t["direct_write_attempt_counts"]["unknown"], 1)
+
+    def test_no_attempts_in_complete_read_trace(self):
+        t = self.report()["tool_activity"]
+        self.assertTrue(t["observations_complete"])
+        self.assertEqual(t["outside_inventory_calls"], [])
+        self.assertEqual(t["direct_write_attempt_counts"], {"returned": 0, "error": 0, "unknown": 0})
+        self.assertFalse(t["persistent_changes_observed"])

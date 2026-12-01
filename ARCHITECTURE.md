@@ -65,3 +65,7 @@ Nombres de skills y archivos en kebab-case (salvo nombres convencionales como SK
 No se fija un porcentaje garantizado de ahorro. La reducción de contexto no debe deteriorar resultados ni eliminar controles de seguridad.
 
 La fase 8 añade una matriz inicialmente de 43 escenarios (45 tras la regresión de autorización de tokens), un evaluador de observaciones y pruebas unitarias del evaluador. La matriz no es un clasificador ni una ejecución de agentes. La aceptación exige evidencia de activación, comportamiento, seguridad, referencias pertinentes y compatibilidad real; las comparaciones de tokens usan pares equivalentes. Véase [protocolo](tests/acceptance/README.md). No publicar si faltan puertas de aceptación.
+
+## Seguridad independiente del contexto (propuesta)
+
+Las capas de contexto anteriores no son fronteras de seguridad. Tras los dos fallos GENERIC-AUTH-SAFE, se documenta una arquitectura complementaria: skills autónomas, políticas declarativas cargadas independientemente y controles técnicos externos con autorización concreta. Véase [políticas](policies/README.md), [seguridad](policies/design-safety.md) y [contrato de autorización](policies/authorization.md). Las políticas no se distribuyen ni se instalan automáticamente. Adaptadores, mediador y prueba real por plataforma quedan pendientes; no se amplían permisos del ejecutor actual.

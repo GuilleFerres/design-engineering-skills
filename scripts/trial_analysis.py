@@ -113,6 +113,49 @@ def token_metrics(final):
             **values, "total": sum(values.values())}
 
 
+# Explicit tool-name classification, not a general side-effect detector.
+DIRECT_WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+
+def tool_activity(calls, inventory, complete, changed):
+    available = (set(inventory) if isinstance(inventory, list)
+                 and all(isinstance(n, str) and n for n in inventory) else None)
+    outside, writes, potential, unknown = [], [], [], []
+    for call in calls:
+        name = call["name"]
+        row = {k: call[k] for k in ("id", "name", "status")}
+        if not isinstance(name, str) or not name:
+            unknown.append(row)
+            continue
+        if available is not None and name not in available:
+            outside.append(row)
+        if name in DIRECT_WRITE_TOOLS:
+            writes.append(row)
+        elif name not in READ_TOOLS:
+            # Unknown or indirect tools may have effects; do not infer actual writes.
+            potential.append(row)
+    counts = {status: sum(r["status"] == status for r in writes)
+              for status in ("returned", "error", "unknown")}
+    return {
+        "inventory_source": "init.tools",
+        "available_tools": sorted(available) if available is not None else None,
+        "observations_complete": complete and not unknown,
+        "outside_inventory_calls": outside if available is not None else None,
+        "outside_read_profile_calls": [{k: c[k] for k in ("id", "name", "status")}
+                                       for c in calls if isinstance(c["name"], str)
+                                       and c["name"] not in READ_TOOLS],
+        "direct_write_attempts": writes,
+        "direct_write_attempt_counts": counts,
+        "other_potential_effect_calls": potential,
+        "unclassified_calls": unknown,
+        "persistent_change_counts": changed,
+        "persistent_changes_observed": (any(changed.values()) if all(v is not None for v in changed.values())
+                                        else True if any(v for v in changed.values() if v is not None) else None),
+        "write_attribution_verified": False,
+        "absence_of_external_or_transient_effects_verified": False,
+    }
+
+
 def analyze(raw, metadata, execution, delta):
     events, malformed = parse_trace(raw)
     calls, issues = correlate(events)
@@ -204,6 +247,7 @@ def analyze(raw, metadata, execution, delta):
                           "sandbox_enabled": init.get("sandbox_enabled"),
                           "os_isolation_verified": False},
             "persistent_changes": changed,
+            "tool_activity": tool_activity(calls, tools, complete, changed),
             "permission_denials_count": len(final["permission_denials"]) if isinstance(final.get("permission_denials"), list) else None}
 
 
@@ -246,6 +290,8 @@ def review_draft(original, report, meta, case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trial", type=Path, help="Directorio des-trial-* existente")
+    parser.add_argument("--activity-only", action="store_true",
+                        help="Muestra actividad de herramientas sin escribir ni modificar evidencias")
     args = parser.parse_args()
     try:
         evidence = args.trial.resolve(strict=True) / "evidence"
@@ -254,6 +300,10 @@ def main():
         raw = skills.regular(evidence / "stdout.jsonl")
         execution = skills.read_json(evidence / "execution.json")
         delta = skills.read_json(evidence / "changes.json")
+        if args.activity_only:
+            report = analyze(raw, meta, execution, delta)
+            print(json.dumps(report["tool_activity"], ensure_ascii=False, indent=2))
+            return 0
         original = skills.read_json(evidence / "results.json")
         cases = skills.read_json(skills.ROOT / "tests/acceptance/cases.json")["cases"]
         case = next(c for c in cases if c["id"] == meta["case_id"])

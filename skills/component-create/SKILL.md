@@ -1,7 +1,7 @@
 ---
 name: component-create
 description: >-
-  Define, crea o evoluciona componentes reutilizables de interfaz: responsabilidad, API pública, anatomía, variantes, composición, estados, accesibilidad, compatibilidad y pruebas. Úsala para especificar o implementar componentes compartidos o locales; no para auditar el sistema ni documentar exhaustivamente Storybook.
+  Define, crea o evoluciona componentes reutilizables: API pública, variantes, composición, estados, accesibilidad, compatibilidad y pruebas. Prioriza reutilizar.
 ---
 
 # Component Create — Creación y evolución de componentes

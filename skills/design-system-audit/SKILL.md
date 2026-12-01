@@ -1,7 +1,7 @@
 ---
 name: design-system-audit
 description: >-
-  Audita la salud transversal de sistemas de diseño en código y Figma: inventario, cobertura, reutilización, duplicidades, tokens, variantes, documentación, adopción, compatibilidad y gobernanza. Úsala para diagnosticar deuda y priorizar evolución; no para modificar componentes ni sincronizar tokens.
+  Audita sistemas de diseño en Figma y código: inventario, duplicidades, cobertura, tokens, adopción y gobernanza. Diagnostica deuda global; no sincroniza ni modifica.
 ---
 
 # Design System Audit — Auditoría de sistemas de diseño

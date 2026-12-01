@@ -1,7 +1,7 @@
 ---
 name: enterprise-ui
 description: >-
-  Define patrones y contratos funcionales para interfaces empresariales nuevas o complejas: tablas, filtros, dashboards, formularios, selección masiva, permisos y estados. Úsala para especificar estructura, comportamiento y criterios de aceptación, no para auditar estética.
+  Define interfaces empresariales complejas: tablas, filtros, formularios, dashboards, permisos y acciones masivas. Especifica contratos, estados y criterios de aceptación.
 ---
 
 # Enterprise UI — Diseño de interfaces empresariales

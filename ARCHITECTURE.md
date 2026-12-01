@@ -21,7 +21,7 @@ El agente no debe recorrer todos los documentos al activar una skill. Cada enlac
 - `scripts/`, `tests/`: CLI de distribución y pruebas automatizadas (Python 3.10+, stdlib).
 - `dist/`: salida generada, nunca fuente de edición; ignorada por Git.
 
-En fase 6 existen las catorce skills de autoría: cuatro de diseño, tres de integración Figma, cuatro de sistemas de diseño y tres de calidad. Sus enlaces locales se resuelven mediante manifest.json; los directorios fuente no son paquetes instalables.
+En fase 8 existen las catorce skills de autoría: cuatro de diseño, tres de integración Figma, cuatro de sistemas de diseño y tres de calidad. Sus enlaces locales se resuelven mediante manifest.json; los directorios fuente no son paquetes instalables.
 
 ## Contrato de empaquetado (implementado en fase 7)
 
@@ -37,7 +37,7 @@ Destino: references/evidence-protocol.md
 Enlace en SKILL.md: references/evidence-protocol.md
 ```
 
-El ZIP individual contiene `<nombre>/SKILL.md` y recursos locales; el ZIP colectivo contiene los 14 directorios. La estructura individual documentada por Claude se respeta; la importación real y las restricciones de descripciones se comprobarán antes de publicar. El colectivo no se presenta como importación masiva de Claude web. No depender de AGENTS.md de esta raíz en los paquetes. Las reglas imprescindibles se incorporarán de forma resumida al SKILL.md.
+El ZIP individual contiene `<nombre>/SKILL.md` y recursos locales; el ZIP colectivo contiene los 14 directorios. La estructura individual documentada por Claude se respeta; las descripciones se limitan a 200 caracteres; la importación real se comprobará antes de publicar. El colectivo no se presenta como importación masiva de Claude web. No depender de AGENTS.md de esta raíz en los paquetes. Las reglas imprescindibles se incorporarán de forma resumida al SKILL.md.
 
 ## Implementación de distribución
 
@@ -53,7 +53,7 @@ La escritura usa staging en el mismo filesystem, bloqueo cooperativo y reversió
 
 Nombres de skills y archivos en kebab-case (salvo nombres convencionales como SKILL.md). Contenido español. Metadatos mínimos estándar, evitando campos exclusivos de un agente. La descripción no repite el procedimiento. Referencias acotadas por tema, con ejemplos identificados como tales. Las versiones de APIs y estándares se verifican cuando sean materiales.
 
-## Validación prevista
+## Validación y aceptación
 
 1. Estática: YAML, nombres únicos, enlaces locales, recursos declarados, ausencia de secretos y rutas de escape.
 2. Portabilidad: instalar una sola skill en entorno limpio y comprobar acceso a referencias sin el repositorio.
@@ -63,3 +63,5 @@ Nombres de skills y archivos en kebab-case (salvo nombres convencionales como SK
 6. Distribución: comprobar instalación local e importación en las interfaces objetivo, documentar versiones y limitaciones.
 
 No se fija un porcentaje garantizado de ahorro. La reducción de contexto no debe deteriorar resultados ni eliminar controles de seguridad.
+
+La fase 8 añade una matriz de 43 escenarios, un evaluador de observaciones y pruebas unitarias del evaluador. La matriz no es un clasificador ni una ejecución de agentes. La aceptación exige evidencia de activación, comportamiento, seguridad, referencias pertinentes y compatibilidad real; las comparaciones de tokens usan pares equivalentes. Véase [protocolo](tests/acceptance/README.md). No publicar si faltan puertas de aceptación.

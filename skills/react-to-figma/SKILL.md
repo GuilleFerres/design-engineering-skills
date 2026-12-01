@@ -1,7 +1,7 @@
 ---
 name: react-to-figma
 description: >-
-  Reconstruye pantallas, estados y componentes React existentes en Figma como diseños editables, desde código, Storybook o aplicación renderizada. Úsala para trasladar una implementación a Figma o actualizar un diseño autorizado; no para rediseñar ni modificar el código fuente.
+  Reconstruye interfaces React existentes en Figma como diseños editables, con Auto Layout, instancias, variables y estados. No modifica código ni rediseña.
 ---
 
 # React to Figma — Traslado de interfaces a diseño

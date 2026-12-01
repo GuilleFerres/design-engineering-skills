@@ -1,7 +1,7 @@
 ---
 name: ui-review
 description: >-
-  Audita la calidad visual de interfaces existentes, capturas, Figma o frontend: jerarquía, composición, tipografía, color, densidad y consistencia. Recomienda mejoras visuales priorizadas; no sustituye una auditoría UX ni un rediseño completo.
+  Audita la calidad visual de interfaces existentes: jerarquía, composición, tipografía, color, espaciado y consistencia. Entrega hallazgos visuales; no rediseña ni audita flujos.
 ---
 
 # UI Review — Auditoría visual

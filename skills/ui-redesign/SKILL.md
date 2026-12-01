@@ -1,7 +1,7 @@
 ---
 name: ui-redesign
 description: >-
-  Propone alternativas de rediseño de una interfaz existente desde capturas, Figma, código o hallazgos previos. Úsala para explorar soluciones visuales, mockups o prototipos comparables y recomendar una opción viable.
+  Propone alternativas visuales para interfaces existentes, preservando requisitos y funcionalidad. Úsala para explorar rediseños, mockups o prototipos, no para aplicar cambios sin permiso.
 ---
 
 # UI Redesign — Propuestas de rediseño

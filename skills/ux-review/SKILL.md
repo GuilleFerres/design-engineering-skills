@@ -1,7 +1,7 @@
 ---
 name: ux-review
 description: >-
-  Audita la usabilidad de flujos existentes, navegación, arquitectura de información, carga cognitiva, control, feedback y recuperación de errores. Úsala para evaluar tareas y proponer mejoras verificables; no para valorar únicamente estética.
+  Audita la usabilidad de flujos existentes: tareas, navegación, carga cognitiva, errores e interacción. Identifica fricciones y recomienda mejoras sin rediseñar ni implementar.
 ---
 
 # UX Review — Auditoría de experiencia de usuario

@@ -1,6 +1,6 @@
 # Sistema de distribución
 
-Versión experimental 2.0.0-alpha.7. Python 3.10+, sin dependencias externas. El CLI se ejecuta desde un checkout de confianza; no accede a la red, no ejecuta recursos de las skills y no modifica Git.
+Versión experimental 2.0.0-alpha.8. Python 3.10+, sin dependencias externas. El CLI se ejecuta desde un checkout de confianza; no accede a la red, no ejecuta recursos de las skills y no modifica Git.
 
 ## Validación y construcción
 
@@ -52,16 +52,16 @@ La operación utiliza staging temporal y bloqueo cooperativo, y restaura destino
 
 ## Claude web
 
-La documentación de Claude indica ZIP individual con carpeta raíz y una descripción de hasta 200 caracteres. Las 14 descripciones actuales exceden este límite. Se genera el paquete sin alterar los SKILL.md y se advierte en validate/build; la comprobación estricta siguiente devuelve error hasta resolverlo:
+La documentación de Claude indica ZIP individual con carpeta raíz y una descripción de hasta 200 caracteres. Las 14 descripciones actuales respetan este límite. Compruébalo con:
 
 ```bash
 python3 scripts/skills.py validate --claude-app
 ```
 
-No se garantiza que los ZIP actuales sean admitidos por Claude web. Tras resolver el límite, probar la importación de cada ZIP individual en Customize > Skills y su activación. El ZIP colectivo no se considera importable como una única skill.
+No se garantiza que los ZIP actuales sean admitidos por Claude web sin una prueba real. Probar la importación de cada ZIP individual en Customize > Skills y su activación. El ZIP colectivo no se considera importable como una única skill.
 
 Documentación consultada: https://code.claude.com/docs/en/skills ; https://cursor.com/docs/skills ; https://support.claude.com/en/articles/12512198-how-to-create-custom-skills .
 
-## Límites de fase 7
+## Aceptación
 
-Se han probado fixtures y cuatro skills originales de la fase 3 en carpetas temporales. Las rutas están documentadas por los proveedores; el descubrimiento y activación efectivos, compatibilidad en distintas plataformas, importación web y medición de tokens se validarán en fase 8. No se añade ni modifica CI sin autorización.
+Fase 7: el usuario ejecutó las 14 pruebas con éxito (0,143 s) y generó los 15 ZIP. Fase 8: ejecuta python3 scripts/acceptance.py para validar los casos y añade --results /ruta/resultados.json para evaluar observaciones reales. Consulta [protocolo](../tests/acceptance/README.md). La activación y la importación web siguen pendientes de pruebas reales. No se modifica CI.

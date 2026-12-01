@@ -1,7 +1,7 @@
 ---
 name: accessibility-review
 description: >-
-  Audita barreras de accesibilidad en interfaces digitales, Figma y código frontend según WCAG aplicable: semántica, contraste, teclado, foco, tecnologías de asistencia, formularios y estados. Úsala para evaluar acceso a tareas, verificar correcciones y definir pruebas reproducibles; no para certificar legalmente ni auditar estética general.
+  Audita accesibilidad según WCAG: semántica, contraste, teclado, foco, tecnologías de asistencia y formularios. Detecta barreras y verifica correcciones; no certifica.
 ---
 
 # Accessibility Review — Auditoría de accesibilidad

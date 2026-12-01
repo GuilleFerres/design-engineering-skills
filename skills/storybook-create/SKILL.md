@@ -1,7 +1,7 @@
 ---
 name: storybook-create
 description: >-
-  Crea, actualiza o verifica stories y documentación interactiva de componentes existentes en Storybook: API real, variantes, estados, composición, controles y pruebas de interacción. Úsala también para planificar su incorporación; no para cambiar contratos de producción ni instalar infraestructura sin permiso.
+  Crea o actualiza stories y documentación de componentes existentes en Storybook: variantes, controles, mocks y pruebas de interacción. No cambia producción.
 ---
 
 # Storybook Create — Documentación y catálogo de componentes

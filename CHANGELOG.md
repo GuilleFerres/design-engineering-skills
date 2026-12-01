@@ -1,5 +1,14 @@
 # Registro de cambios
 
+## 2.0.0-alpha.8 — Fase 8 (infraestructura de aceptación)
+
+- Registrada ejecución local aportada por el usuario de fase 7: 14/14 pruebas, 0,143 s, 14 ZIP individuales y uno colectivo generados.
+- Acortadas las 14 descripciones a 150–187 caracteres, sin modificar procedimientos ni manifiestos o referencias.
+- Matriz de 43 casos de activación, fronteras, seguridad y referencias; evaluador de observaciones y pruebas unitarias de su lógica.
+- 25/25 pruebas de fixtures superadas en entorno temporal (13 distribución, 12 evaluador); dos pruebas integrales alpha.8 pendientes en checkout completo.
+- Protocolo de compatibilidad y comparación pareada de tokens con originales. Pendiente ejecución real en los tres agentes, resultados de consumo y aceptación definitiva.
+- Sin publicación, cambios de CI ni merge.
+
 ## 2.0.0-alpha.7 — Fase 7
 
 - CLI Python sin dependencias externas para validar, empaquetar, instalar y actualizar.

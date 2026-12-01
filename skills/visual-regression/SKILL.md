@@ -1,7 +1,7 @@
 ---
 name: visual-regression
 description: >-
-  Diseña, ejecuta y mantiene pruebas de regresión visual entre versiones de interfaces: snapshots, baselines aprobadas, diferencias, estabilidad, cobertura y CI/CD. Úsala para detectar cambios visuales inesperados o proponer actualización de referencias; no para validar contra Figma ni aceptar snapshots automáticamente.
+  Detecta regresiones visuales entre versiones con snapshots, baselines, diffs y pruebas reproducibles. Exige aprobación para cambiar referencias; no compara contra Figma.
 ---
 
 # Visual Regression — Pruebas de regresión visual

@@ -1,7 +1,7 @@
 ---
 name: responsive-review
 description: >-
-  Audita el comportamiento responsive de interfaces, componentes y layouts al variar viewport, contenedor, orientación y contenido. Úsala para detectar overflow, fallos de breakpoints, pérdida de estado o funcionalidad y definir correcciones reproducibles; no para comparar versiones históricas ni certificar WCAG.
+  Audita adaptación a viewport y contenedor: breakpoints, overflow, tablas, contenido y continuidad de tareas. Diagnostica fallos de tamaño, no regresiones entre versiones.
 ---
 
 # Responsive Review — Auditoría de comportamiento adaptativo

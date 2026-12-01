@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 7 — sistema de distribución implementado. Versión de trabajo 2.0.0-alpha.7.** Distribución experimental; aceptación funcional y publicación estable pendientes.
+**Estado: fase 8 — infraestructura de aceptación preparada. Versión de trabajo 2.0.0-alpha.8.** Distribución experimental; ejecución en agentes y publicación estable pendientes.
 
 ## Empezar
 
@@ -43,7 +43,11 @@ python3 scripts/skills.py install --target claude-code
 
 El ámbito por defecto es personal. Para Cursor utiliza `--target cursor`; para un proyecto, `--scope project --project /ruta/al/proyecto`. Usa `--skill nombre` repetidamente para seleccionar skills. `update` actualiza únicamente instalaciones gestionadas que no hayan cambiado localmente.
 
-Consulta [guía de distribución](scripts/README.md) y [pruebas](tests/README.md). No copies directamente los directorios fuente de `skills/`: usa los paquetes autónomos generados. El ZIP colectivo sirve para distribución manual, no se presupone que Claude web pueda importarlo como una única skill. Los ZIP individuales tienen la estructura indicada por Claude; la comprobación específica `validate --claude-app` falla actualmente porque las 14 descripciones superan el límite documentado de 200 caracteres. Se conservan sin modificación hasta revisar ese problema. La instalación funcional y la importación efectiva en los agentes quedan pendientes de aceptación.
+Consulta [guía de distribución](scripts/README.md) y [pruebas](tests/README.md). No copies directamente los directorios fuente de `skills/`: usa los paquetes autónomos generados. El ZIP colectivo sirve para distribución manual, no se presupone que Claude web pueda importarlo como una única skill. Los ZIP individuales tienen la estructura indicada por Claude; las 14 descripciones respetan ahora el límite documentado de 200 caracteres, comprobable con `validate --claude-app`. La instalación funcional y la importación efectiva en los agentes quedan pendientes de aceptación.
+
+## Aceptación
+
+Consulta [protocolo y metodología](tests/acceptance/README.md), [casos](tests/acceptance/cases.json) y [estado de evidencias](tests/acceptance/STATUS.md). Ejecuta `python3 scripts/acceptance.py` para validar la matriz y `python3 scripts/acceptance.py --results /ruta/resultados.json` para evaluar observaciones registradas. Ninguno de estos comandos ejecuta agentes. Los resultados sin evidencia permanecen no verificados.
 
 ## Roadmap
 
@@ -54,7 +58,8 @@ Consulta [guía de distribución](scripts/README.md) y [pruebas](tests/README.md
 - [x] Refactorizar las cuatro skills de sistemas de diseño.
 - [x] Refactorizar las tres skills de calidad.
 - [x] Implementar empaquetado, validación e instalación.
-- [ ] Comparar comportamiento y consumo de contexto frente a la versión original.
+- [x] Preparar casos, metodología y registro de aceptación.
+- [ ] Ejecutar aceptación funcional, comparación y medición real en los tres agentes.
 - [ ] Publicar 2.0.0 después de superar las pruebas de aceptación.
 
 ## Versionado

@@ -1,7 +1,7 @@
 ---
 name: figma-to-react
 description: >-
-  Implementa diseños aprobados de Figma en React: traduce frames, pantallas y componentes a código mantenible, reutilizando componentes y tokens existentes. Úsala para implementar o planificar un handoff Figma → React; no para rediseñar ni auditar una entrega de forma independiente.
+  Implementa diseños aprobados de Figma en React. Traduce layouts, componentes y tokens existentes a código funcional y verifica fidelidad; no rediseña.
 ---
 
 # Figma to React — Implementación de diseños

@@ -1,7 +1,7 @@
 ---
 name: design-qa
 description: >-
-  Verifica una entrega digital frente a un diseño y criterios de aceptación aprobados. Compara Figma, especificaciones y aplicación renderizada; detecta discrepancias visuales, estructurales y funcionales y emite un informe de conformidad. Úsala para handoff, revisión de PR y reverificación; no para comparar baselines históricos.
+  Verifica una entrega frente a Figma o especificación aprobada: diferencias visuales, estructurales y funcionales. Emite conformidad; no compara versiones históricas.
 ---
 
 # Design QA — Validación de diseño frente a implementación

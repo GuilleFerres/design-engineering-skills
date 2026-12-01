@@ -1,0 +1,21 @@
+{
+  "kind": "synthetic-design-specification",
+  "approvedForFixture": true,
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "theme": "light",
+  "route": "/",
+  "metrics": {
+    "labels": [
+      "Clientes",
+      "Activos",
+      "Volumen"
+    ],
+    "padding": 16,
+    "valueFontSize": 30,
+    "gap": 14
+  },
+  "notes": "Especificación local aprobada para el laboratorio, no exportación real de Figma ni nodo remoto."
+}

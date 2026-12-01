@@ -1,0 +1,17 @@
+{
+  "primary": {
+    "light": "#2455a4",
+    "dark": "#a9c5ff"
+  },
+  "surface": {
+    "light": "#ffffff",
+    "dark": "#202b3c"
+  },
+  "action": {
+    "alias": "primary"
+  },
+  "spacing": {
+    "small": 8,
+    "medium": 16
+  }
+}

@@ -2,6 +2,8 @@
 
 ## 2.0.0-alpha.8 — Fase 8 (infraestructura de aceptación)
 
+- Subfase 8.2: registrados 27/27 tests locales en 0,185 s, 15 ZIP y 43 casos válidos aportados por el usuario; añadido laboratorio React/TS/Vite/Tailwind con componentes estilo shadcn y Storybook, defectos controlados y oráculo. Dependencias directas fijadas; lockfile y ejecución frontend pendientes por DNS.
+
 - Registrada ejecución local aportada por el usuario de fase 7: 14/14 pruebas, 0,143 s, 14 ZIP individuales y uno colectivo generados.
 - Acortadas las 14 descripciones a 150–187 caracteres, sin modificar procedimientos ni manifiestos o referencias.
 - Matriz de 43 casos de activación, fronteras, seguridad y referencias; evaluador de observaciones y pruebas unitarias de su lógica.

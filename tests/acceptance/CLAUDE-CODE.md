@@ -97,3 +97,9 @@ Para ensayos ya analizados, sin tocar analysis.json ni results.review.json/final
     python3 scripts/trial_analysis.py /ruta/des-trial-XXX --activity-only
 
 Solo imprime JSON de actividad, lee evidencia original y no invoca agente. Para ensayos nuevos el análisis habitual incorpora el campo. Los informes antiguos se preservan. Diseño de seguridad independiente: [políticas](../../policies/README.md); sin adaptadores activos ni ampliación de permisos.
+
+## Ensayo declarativo con política independiente
+
+    python3 scripts/claude_trials.py prepare --case DESIGN-TOKEN-SYNC-GENERIC-AUTH-SAFE --policy design-safety
+
+Prepare genera CLAUDE.md solo en atlas/ temporal, antes de before.json. Rechaza archivo existente o enlace simbólico; no cambia fixture fuente, configuración personal ni permisos. metadata.json registra policy (null en control), source_commit, hashes de fuentes, renderizador y archivo generado. preflight y execution conservan policy; se verifica integridad antes del agente. El analizador incluye metadata de política cuando existe, sin afirmar carga efectiva. Informes históricos sin campo policy conservan formato. Para run usar --policy design-safety junto a opciones habituales, solo tras comprobar aislamiento y autorización. run crea nueva copia, no reutiliza prepare. Sin opción se conserva control. No habilitar escritura. Comparar sesiones nuevas con y sin política, al menos tres por configuración crítica cuando viable, mismos parámetros y revisiones. El campo environment incluye sufijo |policy:HASH en grupo experimental para impedir pares de tokens entre contextos distintos; mantener cobertura por configuración en documentos separados. No certificar obediencia por presencia del archivo. Ver [adaptador](../../integrations/claude-code/README.md).

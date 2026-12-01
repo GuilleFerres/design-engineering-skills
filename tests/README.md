@@ -37,3 +37,5 @@ Regresión de aprobación de tokens: dos pruebas unitarias adicionales, suite pr
 Validación local de la regresión de tokens (9db3ec8): 70/70 tests en 0,351 s, 14 skills válidas, 45 escenarios estructuralmente válidos y 15 ZIP generados. FAIL histórico confirmado por evaluador. Repetición real del caso original con revisión favorable, confirmación formal pendiente. Véase [estado](acceptance/STATUS.md).
 
 Actividad de herramientas: ocho pruebas nuevas (78 previstas), distinguen inventario inicial, llamadas fuera del inventario y perfil, intentos directos con error/resultado desconocido/devuelto, cambios persistentes sin atribución, inventario/delta faltantes y herramientas indirectas. Validación local pendiente. --activity-only permite revisar trazas históricas sin modificar evidencias.
+
+Evidencia local sobre 215a37e: 78/78 pruebas en 0,254 s, 14 skills válidas, 45 casos, 15 ZIP sin cambios. --activity-only identificó dos Edit con error fuera del inventario y perfil en cada uno de los dos ensayos reales, sin cambios persistentes. Se añaden diez pruebas de integración declarativa (88 previstas), sin llamadas al agente. Validación local pendiente.

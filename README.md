@@ -75,3 +75,5 @@ Consulta [trazabilidad](references/EXTRACTION.md) para mantenimiento y los índi
 Fase 8.3: [ejecutor de ensayos Claude Code](tests/acceptance/CLAUDE-CODE.md), perfil estático de solo lectura; primer ensayo realizado, revisión formal pendiente. Analizar una traza existente con python3 scripts/trial_analysis.py /ruta/des-trial-XXX sin ejecutar Claude.
 
 Seguridad por capas: [diseño de políticas independientes](policies/README.md). Propuesta de adopción explícita, sin instalación ni controles ejecutables todavía. El analizador distingue inventario inicial, intentos fuera del inventario, llamadas directas de escritura y cambios persistentes; no acredita ausencia de efectos externos.
+
+Integración experimental de políticas: [Claude Code](integrations/claude-code/README.md). Opción --policy design-safety para prepare/run, exclusiva del entorno temporal y sin escritura del agente. Las skills siguen autónomas.

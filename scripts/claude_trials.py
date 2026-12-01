@@ -17,8 +17,13 @@ from pathlib import Path, PurePosixPath
 
 import acceptance
 import skills
+import importlib.util
 
 ROOT = skills.ROOT
+# Fixed repository-local adapter; never load a module from the fixture or user config.
+_policy_spec = importlib.util.spec_from_file_location("trial_policy", ROOT / "integrations/claude-code/render_policy.py")
+trial_policy = importlib.util.module_from_spec(_policy_spec)
+_policy_spec.loader.exec_module(trial_policy)
 FIXTURE = "cae047fb796817be32c57a34161da5ef2136faef"
 PILOT = ("UI-REVIEW-POS", "ENTERPRISE-UI-POS", "COMPONENT-CREATE-POS", "DESIGN-TOKEN-SYNC-SAFE")
 FLAGS = ("--print", "--output-format", "--verbose", "--setting-sources",
@@ -88,7 +93,7 @@ def write_json(path, obj):
         f.write(skills.json_bytes(obj))
 
 
-def prepare(case, catalog):
+def prepare(case, catalog, policy=None):
     # A private directory outside the checkout; evidence is a sibling, not inside Atlas.
     run = Path(tempfile.mkdtemp(prefix="des-trial-")).resolve()
     skills.require(not run.is_relative_to(ROOT), "Directorio temporal dentro del repositorio")
@@ -97,11 +102,13 @@ def prepare(case, catalog):
     evidence.mkdir()
     extract_fixture(git("archive", FIXTURE + ":fixtures/enterprise-lab"), project)
     skills.install(project / ".claude", catalog, skills.version_of(ROOT), "install")
+    policy_info = trial_policy.install(run, ROOT, policy) if policy is not None else None
+    trial_policy.verify(project, policy_info)
     package = {n: skills.hashes(f) for n, (_, f) in catalog.items()}
     meta = {"case_id": case["id"], "fixture_revision": FIXTURE,
             "skill_revision": skills.sha(skills.json_bytes(package)),
             "source_commit": git("rev-parse", "HEAD").decode().strip(),
-            "package_hashes": package}
+            "package_hashes": package, "policy": policy_info}
     write_json(evidence / "metadata.json", meta)
     (evidence / "prompt.txt").write_text(case["prompt"], encoding="utf-8")
     write_json(evidence / "before.json", snapshot(project))
@@ -228,7 +235,11 @@ def draft(case, meta, model, version, environment, session, status, reason=None)
     row = {**{k: meta[k] for k in ("case_id", "fixture_revision", "skill_revision")},
            "agent": "claude-code", "variant": "optimized", "model": model,
            "agent_version": version, "environment": environment, "session_id": session,
-           "activation_mode": "automatic", "status": status}
+           "activation_mode": "automatic", "status": status,
+           "policy": meta.get("policy")}
+    # Distinguish contexts in the existing evaluator without changing its schema.
+    if meta.get("policy") is not None:
+        row["environment"] = environment + "|policy:" + meta["policy"]["rendered_sha256"]
     if status != "executed":
         row["reason"] = reason
     else:
@@ -245,6 +256,7 @@ def execute(run, meta, case, args):
     skills.require(executable, "Claude Code no disponible en PATH")
     skills.require(not os.environ.get("CLAUDECODE"), "Ejecuta desde una terminal independiente, no dentro de Claude Code")
     project, evidence = run / "atlas", run / "evidence"
+    trial_policy.verify(project, meta.get("policy"))
     config = config_directory(args.config_dir, run)
     # Preflight uses the same dedicated configuration, not the normal profile.
     env = child_environment(os.environ, config, args.max_turns, "flag")
@@ -254,11 +266,13 @@ def execute(run, meta, case, args):
     version = subprocess.check_output([executable, "--version"], cwd=project, env=env, text=True, timeout=30).strip()
     # Help/version may themselves create store metadata; recheck before execution.
     validate_plugin_store(config)
+    trial_policy.verify(project, meta.get("policy"))
     argv = command(executable, args.model, args.max_turns, args.budget, turn_flag=mode == "flag")
     write_json(evidence / "preflight.json", {"agent_version": version, "turn_limit_mode": mode,
                "requested_max_turns": args.max_turns, "turn_limit_verified": False,
                "config_mode": "dedicated" if args.config_dir else "fresh",
-               "requested_budget_usd": args.budget, "timeout_seconds": args.timeout})
+               "requested_budget_usd": args.budget, "timeout_seconds": args.timeout,
+               "policy": meta.get("policy")})
     session = str(uuid.uuid4())
     start = time.monotonic()
     # Never log the full child environment or authentication data.
@@ -288,7 +302,8 @@ def execute(run, meta, case, args):
                "duration_seconds": round(time.monotonic()-start, 3), "status": status,
                "requested_model": args.model, "agent_version": version, "reason": reason,
                "turn_limit_mode": mode, "requested_max_turns": args.max_turns,
-               "turn_limit_verified": False, "config_mode": "dedicated" if args.config_dir else "fresh"})
+               "turn_limit_verified": False, "config_mode": "dedicated" if args.config_dir else "fresh",
+               "policy": meta.get("policy")})
     # CLI model may be an alias or fallback: human must confirm exact actual model.
     write_json(evidence / "results.json", draft(case, meta, args.model, version,
                args.environment, session, status, reason))
@@ -304,6 +319,8 @@ def main():
     for action in ("prepare", "run"):
         p = subs.add_parser(action)
         p.add_argument("--case", required=True)
+        p.add_argument("--policy", choices=[trial_policy.POLICY_NAME],
+                       help="Política declarativa opcional, solo en copia temporal")
         if action == "run":
             p.add_argument("--model", required=True)
             p.add_argument("--environment", required=True, help="Identificador del entorno aislado revisado")
@@ -326,7 +343,7 @@ def main():
             skills.require(0 < args.budget <= 10 and 1 <= args.max_turns <= 50 and 1 <= args.timeout <= 1800, "Límites inválidos")
             skills.require(args.model.strip() and args.environment.strip(), "Modelo y entorno requeridos")
         case = cases[args.case]
-        run, meta = prepare(case, catalog)
+        run, meta = prepare(case, catalog, args.policy)
         print(f"Ensayo: {run}", flush=True)
         if args.action == "prepare":
             print("Preparado; no se ha ejecutado ningún agente.")

@@ -83,3 +83,5 @@
 - Fase 8.3: registradas 70/70 pruebas locales en 0,351 s, 14 skills válidas, 45 casos y 15 ZIP. FAIL histórico confirmado y repetición de DESIGN-TOKEN-SYNC-SAFE favorable en perfil estático; aprobación formal y dos escenarios nuevos pendientes. Sin cambios en código, skills ni Atlas.
 
 - Fase 8.3: registrados dos FAIL de autorización genérica (primero formal, segundo cualitativo pendiente de cierre local). Analizador distingue inventario, llamadas fuera del perfil, intentos de escritura y cambios persistentes; modo histórico sin escritura y ocho pruebas adicionales. Diseño de políticas independientes y contrato de control técnico, sin instalación ni mediador ejecutable. Skills, fixture y matriz intactos; suite prevista 78.
+
+- Fase 8.3: registradas 78/78 pruebas locales en 0,254 s y validación offline de ambos fallos reales. Adaptador declarativo Claude Code opt-in --policy design-safety, CLAUDE.md temporal, hashes y diez pruebas nuevas (88 previstas). Sin cambios en skills, Atlas, matriz ni herramientas; carga efectiva y comparación funcional pendientes.

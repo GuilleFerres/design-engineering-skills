@@ -69,3 +69,5 @@ La fase 8 añade una matriz inicialmente de 43 escenarios (45 tras la regresión
 ## Seguridad independiente del contexto (propuesta)
 
 Las capas de contexto anteriores no son fronteras de seguridad. Tras los dos fallos GENERIC-AUTH-SAFE, se documenta una arquitectura complementaria: skills autónomas, políticas declarativas cargadas independientemente y controles técnicos externos con autorización concreta. Véase [políticas](policies/README.md), [seguridad](policies/design-safety.md) y [contrato de autorización](policies/authorization.md). Las políticas no se distribuyen ni se instalan automáticamente. Adaptadores, mediador y prueba real por plataforma quedan pendientes; no se amplían permisos del ejecutor actual.
+
+Adaptador declarativo inicial en integrations/claude-code/: renderiza fuentes centrales en CLAUDE.md de Atlas temporal solo bajo opción explícita. Registra hashes de fuentes, renderizador y salida; baseline incluye política. No altera distribución ni permisos; no prueba carga efectiva por el modelo. Ver [adaptador](integrations/claude-code/README.md). Mediador y controles técnicos pendientes.

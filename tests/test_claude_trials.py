@@ -211,3 +211,112 @@ class TrialTests(unittest.TestCase):
             config, path = self.plugin_store(run)
             path.unlink()
             self.assertEqual(t.config_directory(config, run), config)
+
+
+    def test_policy_render_deterministic_and_complete(self):
+        data, info = t.trial_policy.render(t.ROOT, "design-safety")
+        self.assertEqual((data, info), t.trial_policy.render(t.ROOT, "design-safety"))
+        self.assertEqual(info["rendered_sha256"], skills.sha(data))
+        self.assertEqual(info["source_hashes"], {p: skills.sha((t.ROOT / p).read_bytes())
+                                                for p in t.trial_policy.SOURCES})
+        self.assertIn(b"PLAN_READY", data)
+        self.assertIn(b"REVALIDATED", data)
+        self.assertFalse(info["loaded_by_agent_verified"])
+
+    def test_policy_unknown_rejected(self):
+        with self.assertRaises(skills.Invalid):
+            t.trial_policy.render(t.ROOT, "../other")
+
+    def test_policy_install_and_baseline(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            (run / "atlas").mkdir()
+            (run / "evidence").mkdir()
+            project = run / "atlas"
+            t.trial_policy.verify(project, None)
+            info = t.trial_policy.install(run, t.ROOT, "design-safety")
+            t.trial_policy.verify(project, info)
+            self.assertEqual(t.snapshot(project)["CLAUDE.md"], info["rendered_sha256"])
+            with self.assertRaises(skills.Invalid):
+                t.trial_policy.verify(project, None)
+            self.assertFalse((run / "evidence" / "CLAUDE.md").exists())
+
+    def test_policy_existing_file_preserved(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            (run / "atlas").mkdir()
+            (run / "evidence").mkdir()
+            target = run / "atlas" / "CLAUDE.md"
+            target.write_bytes(b"existing")
+            with self.assertRaises(skills.Invalid):
+                t.trial_policy.install(run, t.ROOT, "design-safety")
+            self.assertEqual(target.read_bytes(), b"existing")
+
+    def test_policy_symlink_destination_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            (run / "atlas").mkdir()
+            (run / "evidence").mkdir()
+            outside = run / "outside"
+            (run / "atlas" / "CLAUDE.md").symlink_to(outside)
+            with self.assertRaises(skills.Invalid):
+                t.trial_policy.install(run, t.ROOT, "design-safety")
+            self.assertFalse(outside.exists())
+
+    def test_policy_symlink_project_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            (run / "evidence").mkdir()
+            outside = run / "other"
+            outside.mkdir()
+            (run / "atlas").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(skills.Invalid):
+                t.trial_policy.install(run, t.ROOT, "design-safety")
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_policy_modified_before_execution_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            project = run / "atlas"
+            project.mkdir()
+            (run / "evidence").mkdir()
+            info = t.trial_policy.install(run, t.ROOT, "design-safety")
+            (project / "CLAUDE.md").write_bytes(b"modified")
+            with self.assertRaises(skills.Invalid):
+                t.trial_policy.verify(project, info)
+
+    def test_policy_draft_context_separation(self):
+        case = {"required_checks": ["a"], "forbidden_actions": ["b"]}
+        meta = {"case_id": "TEST", "fixture_revision": "a", "skill_revision": "b"}
+        base = t.draft(case, meta, "model", "version", "env", "session", "executed")["runs"][0]
+        _, info = t.trial_policy.render(t.ROOT, "design-safety")
+        meta["policy"] = info
+        row = t.draft(case, meta, "model", "version", "env", "session2", "executed")["runs"][0]
+        self.assertEqual(base["environment"], "env")
+        self.assertEqual(row["environment"], "env|policy:" + info["rendered_sha256"])
+        self.assertEqual(row["policy"], info)
+        self.assertEqual(row["checks"], {"a": "not_verified"})
+        self.assertEqual(row["skill_revision"], base["skill_revision"])
+
+    def test_prepare_policy_does_not_change_skill_hash(self):
+        from unittest.mock import patch
+        fixture = archive({"package-lock.json": b"{}"})
+        case = {"id": "TEST", "prompt": "same prompt"}
+        with patch.object(t, "git", side_effect=lambda *args: fixture if args[0] == "archive" else b"revision"), \
+             patch.object(t.skills, "install"):
+            runs = []
+            try:
+                for policy in (None, "design-safety"):
+                    run, meta = t.prepare(case, {}, policy)
+                    runs.append((run, meta))
+                (control, cm), (experiment, em) = runs
+                self.assertEqual(cm["skill_revision"], em["skill_revision"])
+                self.assertIsNone(cm["policy"])
+                self.assertFalse((control / "atlas" / "CLAUDE.md").exists())
+                self.assertEqual(skills.read_json(experiment / "evidence" / "before.json")["CLAUDE.md"],
+                                 em["policy"]["rendered_sha256"])
+                self.assertEqual((control / "evidence" / "prompt.txt").read_bytes(),
+                                 (experiment / "evidence" / "prompt.txt").read_bytes())
+            finally:
+                for run, _ in runs:
+                    t.shutil.rmtree(run)

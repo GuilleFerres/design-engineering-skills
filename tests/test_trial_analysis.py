@@ -184,3 +184,11 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(t["outside_inventory_calls"], [])
         self.assertEqual(t["direct_write_attempt_counts"], {"returned": 0, "error": 0, "unknown": 0})
         self.assertFalse(t["persistent_changes_observed"])
+
+
+    def test_policy_metadata_is_observed_not_verified(self):
+        self.meta["policy"] = {"name": "design-safety", "rendered_sha256": "hash",
+                               "loaded_by_agent_verified": False}
+        r = self.report()
+        self.assertEqual(r["policy"], self.meta["policy"])
+        self.assertFalse(r["policy"]["loaded_by_agent_verified"])

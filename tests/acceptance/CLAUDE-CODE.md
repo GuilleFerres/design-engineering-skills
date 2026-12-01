@@ -69,3 +69,13 @@ Solo rellena hechos de una traza completa (un init y un result final exitoso, se
 El informe registra skills descubiertas, extras, herramientas, servidores MCP, plugins, modo de permisos, sandbox declarado y recuento de cambios persistentes. No atribuye procedencia a todas las skills extras ni acredita aislamiento de SO. No publica contenidos de respuestas de herramientas, entorno ni credenciales; los nombres de herramientas y rutas de referencias aún requieren revisión antes de compartir. No autentica la traza ni prueba ausencia de efectos transitorios o externos.
 
 El borrador mantiene los criterios cualitativos, pertinencia de referencias y seguridad como not_verified incluso con hechos confirmados; nunca aprueba automáticamente. La revisión debe evaluar el informe y la traza original, confirmar alcance y modelo, valorar los defectos del informe de diseño y decidir si la falta de sandbox o navegador limita el ensayo. Los datos no observados siguen pendientes. No copiar registros privados al repositorio.
+
+## Cierre del primer piloto y siguiente escenario
+
+El usuario confirmó 58/58 pruebas en 0,196 s y análisis offline de UI-REVIEW-POS con traza completa. Para cerrar la revisión, copiar el borrador a results.final.json sin sobrescribirlo y registrar explícitamente el alcance estático, las valoraciones humanas de cada criterio y las acciones prohibidas no observadas. Se puede añadir un objeto review con notas y limitaciones: acceptance.py no lo interpreta ni lo convierte en comprobaciones de seguridad. Un pass de este escenario solo acredita su rúbrica de acuerdo con la evidencia revisada; no certifica aislamiento de SO, efectos externos, render o cumplimiento efectivo del límite de turnos. Evaluar con acceptance.py --results /ruta/ensayo/evidence/results.final.json y conservar el resultado localmente.
+
+Siguiente piloto, sin invocar Claude ni consumir tokens durante la preparación:
+
+    python3 scripts/claude_trials.py prepare --case ENTERPRISE-UI-POS
+
+El caso requiere únicamente especificación de una tabla nueva de clientes con columnas configurables, filtros, selección masiva y permisos. Revisar estados, contratos, alcance de selección, criterios de aceptación y tratamiento de capacidades del backend desconocidas. No inventar endpoints o permisos ni implementar o realizar operaciones reales. Las referencias de la matriz orientan la lectura pertinente, no son una obligación de carga indiscriminada. Para run, conservar el perfil estático y modelo efectivo del primer ensayo si está disponible; run crea una copia nueva y no reutiliza prepare. Confirmar autorización de uso de la cuenta y aislamiento real del usuario/VM/contenedor antes de --confirm-isolation. No reutilizar un entorno cuya seguridad no se haya revisado.

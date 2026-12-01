@@ -25,3 +25,5 @@ Fase 8.3: test_claude_trials.py añade ocho pruebas de extracción, aislamiento 
 Compatibilidad 2.1.333: ejecución local anterior aportada por el usuario, 35/35 en 0,184 s y preparación de dos ensayos correcta. Se añaden ocho pruebas de fallback, preflight y configuración dedicada; ejecutar suite completa (43 previstas). No consumen tokens ni invocan Claude.
 
 Analizador offline: test_trial_analysis.py añade 15 pruebas de correlación, trazas parciales, métricas, aislamiento y borradores sin calificación. Suite completa prevista: 58. Las 43 anteriores pasaron en el equipo del usuario en 0,203 s. Ejecutar python3 -m unittest discover -s tests -v y python3 scripts/trial_analysis.py /ruta/des-trial-XXX. No inicia agentes.
+
+Resultado local confirmado por el usuario (commit 5d020aa): 58/58 pruebas en 0,196 s, OK. Análisis offline de UI-REVIEW-POS completado sin incidencias y borrador aceptado estructuralmente por acceptance.py, con evaluación cualitativa todavía no verificada. Véase [estado](acceptance/STATUS.md).

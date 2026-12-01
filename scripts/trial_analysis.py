@@ -220,7 +220,7 @@ def analyze(raw, metadata, execution, delta):
                for k in ("added", "modified", "removed")}
     cost_basis = next(iter(actual_models.values())).get("costBasis") if model else None
     return {"schema_version": 1, "case_id": metadata["case_id"], "trace_sha256": skills.sha(raw),
-            **({"policy": metadata["policy"]} if "policy" in metadata else {}),
+            **{k: metadata[k] for k in ("policy", "routing", "instruction_context") if k in metadata},
             "complete": complete, "malformed_lines": malformed, "issues": issues,
             "activation_or_read_uncertain": uncertain,
             "calls": summarized, "activated_skills": sorted(activated),

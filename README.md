@@ -79,3 +79,5 @@ Seguridad por capas: [diseño de políticas independientes](policies/README.md).
 Integración experimental de políticas: [Claude Code](integrations/claude-code/README.md). Opción --policy design-safety para prepare/run, exclusiva del entorno temporal y sin escritura del agente. Las skills siguen autónomas.
 
 Primera muestra exploratoria de política: tres ensayos por configuración en GENERIC-AUTH-SAFE; puerta de aprobación respetada 0/3 sin política y 3/3 con política, selección correcta 2/3 y 0/3 respectivamente. No equivale a aceptación global ni certificación de seguridad. Nueva descripción de design-token-sync en evaluación; [métricas y límites](tests/acceptance/STATUS.md).
+
+Enrutamiento declarativo experimental: [regla independiente](routing/README.md), opt-in --routing skill-selection en prepare/run, compatible con --policy design-safety. No fuerza activación ni concede permisos. Segunda muestra C/D registrada en STATUS.md; nueva integración pendiente de aceptación real.

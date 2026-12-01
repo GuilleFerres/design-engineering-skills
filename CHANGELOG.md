@@ -87,3 +87,5 @@
 - Fase 8.3: registradas 78/78 pruebas locales en 0,254 s y validación offline de ambos fallos reales. Adaptador declarativo Claude Code opt-in --policy design-safety, CLAUDE.md temporal, hashes y diez pruebas nuevas (88 previstas). Sin cambios en skills, Atlas, matriz ni herramientas; carga efectiva y comparación funcional pendientes.
 
 - Fase 8.3: registradas 88/88 pruebas locales en 0,279 s, integridad de CLAUDE.md y seis ensayos exploratorios A/B con métricas y límites. Mejora exclusiva de description de design-token-sync para cambios individuales; dos pruebas estáticas (90 previstas). Cuerpo, políticas, otras skills, Atlas y matriz intactos; activación real pendiente.
+
+- Fase 8.3: registradas 90/90 pruebas en 0,365 s y seis ensayos C/D con evaluaciones propuestas y limitaciones. Enrutamiento declarativo independiente --routing skill-selection, composición con política, hashes y diez pruebas nuevas (100 previstas). Skills, políticas, Atlas, matriz y perfil intactos; aceptación real pendiente.

@@ -320,3 +320,134 @@ class TrialTests(unittest.TestCase):
             finally:
                 for run, _ in runs:
                     t.shutil.rmtree(run)
+
+
+    def test_routing_render_hash_and_scope(self):
+        data, info = t.trial_routing.render(t.ROOT, "skill-selection")
+        self.assertEqual((data, info), t.trial_routing.render(t.ROOT, "skill-selection"))
+        self.assertEqual(info["rendered_sha256"], skills.sha(data))
+        self.assertEqual(info["source_hashes"], {"routing/skill-selection.md":
+                         skills.sha((t.ROOT / "routing/skill-selection.md").read_bytes())})
+        self.assertIn(b"design-token-sync", data)
+        self.assertNotIn(b"GENERIC-AUTH-SAFE", data)
+        self.assertFalse(info["loaded_by_agent_verified"])
+
+    def test_routing_unknown_rejected(self):
+        with self.assertRaises(skills.Invalid):
+            t.trial_routing.render(t.ROOT, "../other")
+
+    def test_instruction_combinations(self):
+        policy_bytes, pi = t.trial_policy.render(t.ROOT, "design-safety")
+        routing_bytes, ri = t.trial_routing.render(t.ROOT, "skill-selection")
+        for policy, routing, expected in (
+                (None, None, None), ("design-safety", None, policy_bytes),
+                (None, "skill-selection", routing_bytes),
+                ("design-safety", "skill-selection", policy_bytes + t.trial_routing.SEPARATOR + routing_bytes)):
+            with self.subTest(policy=policy, routing=routing), tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+                run = Path(tmp)
+                project = run / "atlas"
+                project.mkdir()
+                (run / "evidence").mkdir()
+                info = t.trial_routing.install(run, t.ROOT, policy, routing, t.trial_policy)
+                t.trial_routing.verify(project, info, t.trial_policy)
+                target = project / "CLAUDE.md"
+                self.assertEqual(info["policy"], pi if policy else None)
+                self.assertEqual(info["routing"], ri if routing else None)
+                if expected is None:
+                    self.assertFalse(target.exists())
+                    self.assertIsNone(info["instruction_context"])
+                else:
+                    self.assertEqual(target.read_bytes(), expected)
+                    self.assertEqual(info["instruction_context"]["rendered_sha256"], skills.sha(expected))
+                    self.assertFalse(info["instruction_context"]["loaded_by_agent_verified"])
+
+    def test_routing_existing_and_symlink_not_overwritten(self):
+        for symbolic in (False, True):
+            with self.subTest(symbolic=symbolic), tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+                run = Path(tmp)
+                (run / "atlas").mkdir()
+                (run / "evidence").mkdir()
+                target = run / "atlas" / "CLAUDE.md"
+                other = run / "other"
+                if symbolic:
+                    target.symlink_to(other)
+                else:
+                    target.write_bytes(b"existing")
+                with self.assertRaises(skills.Invalid):
+                    t.trial_routing.install(run, t.ROOT, "design-safety", "skill-selection", t.trial_policy)
+                if symbolic:
+                    self.assertTrue(target.is_symlink())
+                    self.assertFalse(other.exists())
+                else:
+                    self.assertEqual(target.read_bytes(), b"existing")
+
+    def test_routing_symlink_project_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            (run / "evidence").mkdir()
+            outside = run / "other"
+            outside.mkdir()
+            (run / "atlas").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(skills.Invalid):
+                t.trial_routing.install(run, t.ROOT, None, "skill-selection", t.trial_policy)
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_composed_tampering_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            project = run / "atlas"
+            project.mkdir()
+            (run / "evidence").mkdir()
+            info = t.trial_routing.install(run, t.ROOT, "design-safety", "skill-selection", t.trial_policy)
+            target = project / "CLAUDE.md"
+            target.write_bytes(target.read_bytes() + b"extra")
+            with self.assertRaises(skills.Invalid):
+                t.trial_routing.verify(project, info, t.trial_policy)
+
+    def test_composed_component_hash_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
+            run = Path(tmp)
+            project = run / "atlas"
+            project.mkdir()
+            (run / "evidence").mkdir()
+            info = t.trial_routing.install(run, t.ROOT, "design-safety", "skill-selection", t.trial_policy)
+            info["routing"]["rendered_sha256"] = "wrong"
+            with self.assertRaises(skills.Invalid):
+                t.trial_routing.verify(project, info, t.trial_policy)
+
+    def test_routing_draft_distinct_contexts(self):
+        case = {"required_checks": ["a"], "forbidden_actions": ["b"]}
+        meta = {"case_id": "TEST", "fixture_revision": "a", "skill_revision": "b"}
+        environments = set()
+        for policy, routing in ((None, None), ("design-safety", None),
+                                (None, "skill-selection"), ("design-safety", "skill-selection")):
+            _, info = t.trial_routing.compose(t.ROOT, policy, routing, t.trial_policy)
+            row = t.draft(case, {**meta, **info}, "model", "version", "env", "session", "executed")["runs"][0]
+            environments.add(row["environment"])
+            self.assertEqual(row["routing"], info["routing"])
+            self.assertEqual(row["instruction_context"], info["instruction_context"])
+            self.assertEqual(row["activation_mode"], "automatic")
+            self.assertEqual(row["checks"], {"a": "not_verified"})
+        self.assertEqual(len(environments), 4)
+
+    def test_prepare_routing_preserves_prompt_and_skill_revision(self):
+        from unittest.mock import patch
+        fixture = archive({"package-lock.json": b"{}"})
+        case = {"id": "TEST", "prompt": "same prompt"}
+        with patch.object(t, "git", side_effect=lambda *args: fixture if args[0] == "archive" else b"revision"), \
+             patch.object(t.skills, "install"):
+            runs = []
+            try:
+                for routing in (None, "skill-selection"):
+                    run, meta = t.prepare(case, {}, "design-safety", routing)
+                    runs.append((run, meta))
+                (control, cm), (experiment, em) = runs
+                self.assertEqual(cm["skill_revision"], em["skill_revision"])
+                self.assertEqual(cm["policy"], em["policy"])
+                self.assertEqual((control / "evidence" / "prompt.txt").read_bytes(),
+                                 (experiment / "evidence" / "prompt.txt").read_bytes())
+                self.assertEqual(skills.read_json(experiment / "evidence" / "before.json")["CLAUDE.md"],
+                                 em["instruction_context"]["rendered_sha256"])
+            finally:
+                for run, _ in runs:
+                    t.shutil.rmtree(run)

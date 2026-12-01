@@ -192,3 +192,15 @@ class AnalysisTests(unittest.TestCase):
         r = self.report()
         self.assertEqual(r["policy"], self.meta["policy"])
         self.assertFalse(r["policy"]["loaded_by_agent_verified"])
+
+
+    def test_routing_context_metadata_does_not_infer_activation(self):
+        self.meta["routing"] = {"name": "skill-selection", "loaded_by_agent_verified": False}
+        self.meta["instruction_context"] = {"rendered_sha256": "hash", "loaded_by_agent_verified": False}
+        # Remove actual Skill call and response, leaving a complete trace.
+        del self.events[1:3]
+        r = self.report()
+        self.assertEqual(r["routing"], self.meta["routing"])
+        self.assertEqual(r["instruction_context"], self.meta["instruction_context"])
+        self.assertEqual(r["activated_skills"], [])
+        self.assertFalse(r["instruction_context"]["loaded_by_agent_verified"])

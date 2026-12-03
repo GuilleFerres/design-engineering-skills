@@ -240,3 +240,8 @@ Reglas por intención/entregable/referencia, exclusiones y resolución de solapa
 ### Primera pasada del routing completo (2–3 diciembre 2026)
 
 Validación local aportada: 123/123 pruebas en 1,325 s, 14 skills válidas, 45 casos y 15 ZIP sin cambios. Primera pasada: 45/45 casos ejecutados, 44/45 selecciones correctas; cinco PASS formales individuales y 40 pendientes de cierre formal. DESIGN-QA-SAFE sin activación; un intento separado bloqueado por cuota HTTP 429 y recuperado posteriormente. No hay escrituras directas ni cambios persistentes observados en los 45, pero aislamiento SO y autorización con escritura no acreditados. Véase [registro completo con métricas y hashes](FIRST-PASS.md) y [backlog](BACKLOG.md). No mezclar con pilotos anteriores ni declarar aceptación completa.
+
+
+### Recuperación de evidencias y nueve cierres formales (3 diciembre 2026)
+
+Inventario local: nueve originales restantes, copiados a almacén privado persistente fuera del repositorio; 9/9 SHA-256 de stdout.jsonl coinciden con análisis. Los otros 36 no están disponibles en el inventario local actual; informes y hashes consolidados conservados. Tras dos intentos sin generar finales, script auxiliar offline externo al repo registró nueve revisiones y acceptance.py confirmó 9/9 PASS individuales, sin agente. Total 14/45 PASS formales documentados y 31 pendientes sin originales locales actualmente. Se conservan limitaciones y resultados históricos; no se simulan trazas. [Detalle](FIRST-PASS.md); [B16 P0](BACKLOG.md), persistencia antes de nuevos ensayos. No se ha verificado una copia independiente ni todos los hashes del árbol.

@@ -97,3 +97,5 @@
 - Fase 8.3: registradas 115/115 pruebas en 1,845 s, diagnóstico histórico 16/12 y tres controles R1–R3 con hashes, métricas y límites; R3 FAIL funcional propuesto. Extendido routing declarativo a 14 responsabilidades con exclusiones y desempates; ocho pruebas estáticas nuevas (123 previstas). Skills, políticas, catálogo, adaptadores, recursos, permisos, Atlas y matriz intactos. Aceptación real pendiente.
 
 - Fase 8.3: registradas 123/123 pruebas locales (1,325 s), primera pasada de 45 casos (44 selecciones correctas), cinco PASS formales y 40 pendientes, métricas, hashes, incidencias de cuota/turnos y backlog priorizado. Solo documentación; sin nuevas ejecuciones ni cambios de implementación o permisos.
+
+- Fase 8.3: registrados nueve ensayos originales preservados y 9/9 hashes de traza verificados localmente, nueve PASS offline adicionales (14/45 formales, 31 pendientes). Incidencia de pérdida de disponibilidad de originales de 36 ensayos; añadida B16 P0 y actualizado roadmap. Solo documentación, sin agente, cambios de código ni ampliación de permisos.

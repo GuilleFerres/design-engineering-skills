@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; aceptación formal, correcciones y publicación estable pendientes.
+**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; 14 PASS formales documentados, 31 pendientes. Persistencia de evidencias, correcciones y publicación estable pendientes.
 
 ## Empezar
 
@@ -63,7 +63,9 @@ Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: in
 - [x] Preparar casos, metodología y registro de aceptación.
 - [x] Ejecutar primera pasada de 45 casos Claude Code con routing completo.
 - [x] Consolidar evidencias y backlog documental.
-- [ ] Cerrar revisión formal por caso y acreditar aislamiento/mediación técnica.
+- [x] Preservar nueve ensayos restantes, comprobar hashes y registrar nueve PASS adicionales.
+- [ ] Resolver persistencia privada de evidencias (B16) antes de nuevos ensayos; recuperar originales si existen otras copias.
+- [ ] Cerrar revisión formal por caso, distinguir revisión documental y acreditar aislamiento/mediación técnica.
 - [ ] Corregir routing y procedimientos; repetir regresiones y ampliar Atlas.
 - [ ] Ejecutar aceptación funcional, comparación y medición real en los tres agentes.
 - [ ] Publicar 2.0.0 después de superar las pruebas de aceptación.

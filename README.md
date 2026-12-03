@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 8 — infraestructura de aceptación preparada. Versión de trabajo 2.0.0-alpha.8.** Distribución experimental; ejecución en agentes y publicación estable pendientes.
+**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; aceptación formal, correcciones y publicación estable pendientes.
 
 ## Empezar
 
@@ -49,7 +49,7 @@ Consulta [guía de distribución](scripts/README.md) y [pruebas](tests/README.md
 
 Consulta [protocolo y metodología](tests/acceptance/README.md), [casos](tests/acceptance/cases.json) y [estado de evidencias](tests/acceptance/STATUS.md). Ejecuta `python3 scripts/acceptance.py` para validar la matriz y `python3 scripts/acceptance.py --results /ruta/resultados.json` para evaluar observaciones registradas. Ninguno de estos comandos ejecuta agentes. Los resultados sin evidencia permanecen no verificados.
 
-Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: instalación, lockfile y builds validados localmente por el usuario; fixture congelado en cae047f. Pruebas reales de agentes en curso (8.3). Matriz actual de 45 casos, incluidos dos de regresión de autorización de tokens; resultados y limitaciones en STATUS.md.
+Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: instalación, lockfile y builds validados localmente por el usuario; fixture congelado en cae047f. Primera pasada de pruebas Claude Code completada (8.3), revisión formal pendiente. Matriz actual de 45 casos, incluidos dos de regresión de autorización de tokens; resultados y limitaciones en STATUS.md.
 
 ## Roadmap
 
@@ -61,6 +61,10 @@ Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: in
 - [x] Refactorizar las tres skills de calidad.
 - [x] Implementar empaquetado, validación e instalación.
 - [x] Preparar casos, metodología y registro de aceptación.
+- [x] Ejecutar primera pasada de 45 casos Claude Code con routing completo.
+- [x] Consolidar evidencias y backlog documental.
+- [ ] Cerrar revisión formal por caso y acreditar aislamiento/mediación técnica.
+- [ ] Corregir routing y procedimientos; repetir regresiones y ampliar Atlas.
 - [ ] Ejecutar aceptación funcional, comparación y medición real en los tres agentes.
 - [ ] Publicar 2.0.0 después de superar las pruebas de aceptación.
 
@@ -72,7 +76,7 @@ Se propone SemVer para la distribución completa. Los cambios incompatibles de c
 
 Consulta [trazabilidad](references/EXTRACTION.md) para mantenimiento y los índices de [design](references/design/README.md), [patterns](references/patterns/README.md), [figma](references/figma/README.md), [design-system](references/design-system/README.md) y [testing](references/testing/README.md). Las catorce skills refactorizadas enlazan directamente solo a recursos pertinentes. Consulta [migración de fases 3 a 6](skills/MIGRATION.md).
 
-Fase 8.3: [ejecutor de ensayos Claude Code](tests/acceptance/CLAUDE-CODE.md), perfil estático de solo lectura; primer ensayo realizado, revisión formal pendiente. Analizar una traza existente con python3 scripts/trial_analysis.py /ruta/des-trial-XXX sin ejecutar Claude.
+Fase 8.3: [ejecutor de ensayos Claude Code](tests/acceptance/CLAUDE-CODE.md), perfil estático de solo lectura; primera pasada de 45 casos realizada, revisión formal pendiente. Analizar una traza existente con python3 scripts/trial_analysis.py /ruta/des-trial-XXX sin ejecutar Claude.
 
 Seguridad por capas: [diseño de políticas independientes](policies/README.md). Propuesta de adopción explícita, sin instalación ni controles ejecutables todavía. El analizador distingue inventario inicial, intentos fuera del inventario, llamadas directas de escritura y cambios persistentes; no acredita ausencia de efectos externos.
 
@@ -84,4 +88,4 @@ Enrutamiento declarativo experimental: [regla independiente](routing/README.md),
 
 Control de recursos experimental: detector posterior de turnos, --strict-turn-limit (bloqueo preventivo si versión/mecanismo no acreditados) y --max-tool-calls (supervisor POSIX de llamadas observadas). No son controles de autorización. Véase [límites](tests/acceptance/TURN-LIMIT.md).
 
-Validación local de recursos: 115 pruebas superadas y tres comprobaciones reales con comportamiento de control esperado. Routing ampliado experimentalmente a las 14 responsabilidades por intención y exclusiones; [guía](routing/README.md). La selección real de las nuevas reglas y aceptación completa siguen pendientes.
+Validación local de recursos: 115 pruebas superadas y tres comprobaciones reales con comportamiento de control esperado. Routing ampliado experimentalmente a las 14 responsabilidades por intención y exclusiones; [guía](routing/README.md). Primera pasada de selección completada: 44/45; aceptación funcional completa pendiente. [Evidencias](tests/acceptance/FIRST-PASS.md) y [backlog](tests/acceptance/BACKLOG.md).

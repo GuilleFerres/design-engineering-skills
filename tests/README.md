@@ -49,3 +49,5 @@ Validación local 5cc1407: 100/100 en 0,365 s, 14 skills, 45 casos, 15 ZIP sin c
 Control de recursos: 15 pruebas nuevas previstas (115 total), con contadores puros, runner simulado y procesos Python sintéticos POSIX; sin modelo ni red. Validación local pendiente. Incluyen umbral paralelo, duplicados, formato inválido, timeout sin salida y después de EOF, stderr, conservación de bytes y bloqueo estricto.
 
 Validación local a119710: 115/115 en 1,845 s, 14 skills, 45 casos, 15 ZIP sin cambios, diagnóstico NEG exceeded y tres controles reales favorables. Ocho nuevas pruebas estáticas de routing completo (123 previstas): cobertura exacta, exclusiones, tamaño, independencia de casos, límites, fronteras, composición y no incrustación de procedimientos. No prueban activación real. Validación local pendiente.
+
+Validación local de routing completo (760caf3): 123/123 pruebas en 1,325 s, OK; 14 skills, 45 casos, 15 ZIP sin cambios. [Primera pasada](acceptance/FIRST-PASS.md) separa 45 ejecuciones de aceptación formal (cinco PASS aportados, 40 pendientes). No se repite suite en el registro documental.

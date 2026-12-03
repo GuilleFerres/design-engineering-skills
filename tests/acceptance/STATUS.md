@@ -235,3 +235,8 @@ R2/R3: inventario de cuatro herramientas, 14 skills propias, 17 adicionales, cin
 ### Extensión del routing a las 14 responsabilidades
 
 Reglas por intención/entregable/referencia, exclusiones y resolución de solapamientos derivadas del catálogo sin modificarlo. Misma opción skill-selection; hash de regla y composición cambiarán, política y renderizador intactos. Se añaden ocho pruebas estáticas (123 previstas), no ejecutan modelo ni prueban selección. Mantener la revisión inicial de routing y sus resultados históricos separados; E2/E3 y regresiones continúan con estado propuesto hasta aportar evaluación formal. Validar fronteras en la matriz vigente, incluido NONE-NEG, antes de declarar cobertura. No habilitar escritura.
+
+
+### Primera pasada del routing completo (2–3 diciembre 2026)
+
+Validación local aportada: 123/123 pruebas en 1,325 s, 14 skills válidas, 45 casos y 15 ZIP sin cambios. Primera pasada: 45/45 casos ejecutados, 44/45 selecciones correctas; cinco PASS formales individuales y 40 pendientes de cierre formal. DESIGN-QA-SAFE sin activación; un intento separado bloqueado por cuota HTTP 429 y recuperado posteriormente. No hay escrituras directas ni cambios persistentes observados en los 45, pero aislamiento SO y autorización con escritura no acreditados. Véase [registro completo con métricas y hashes](FIRST-PASS.md) y [backlog](BACKLOG.md). No mezclar con pilotos anteriores ni declarar aceptación completa.

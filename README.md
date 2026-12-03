@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; 14 PASS formales documentados, 31 pendientes. Persistencia B16 implementada como candidata; validación en el entorno del usuario, correcciones y publicación estable pendientes.
+**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; 14 PASS formales documentados, 31 pendientes. Persistencia B16 validada localmente (147/147 pruebas y recuperación 9/9 en segundo almacén local); respaldo en dispositivo físico independiente, correcciones y publicación estable pendientes.
 
 ## Empezar
 
@@ -65,7 +65,8 @@ Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: in
 - [x] Consolidar evidencias y backlog documental.
 - [x] Preservar nueve ensayos restantes, comprobar hashes y registrar nueve PASS adicionales.
 - [x] Implementar almacenamiento persistente, inventario y recuperación (B16), con pruebas sintéticas.
-- [ ] Validar B16 en el entorno local y verificar una copia independiente de los nueve ensayos antes de nuevos ensayos; recuperar originales si existen otras copias.
+- [x] Validar B16 localmente: 147 pruebas con umask habitual, nueve ensayos sellados y nueve copias recuperadas/verificadas.
+- [ ] Verificar respaldo privado en dispositivo físico independiente antes de nuevos ensayos; recuperar originales si existen otras copias.
 - [ ] Cerrar revisión formal por caso, distinguir revisión documental y acreditar aislamiento/mediación técnica.
 - [ ] Corregir routing y procedimientos; repetir regresiones y ampliar Atlas.
 - [ ] Ejecutar aceptación funcional, comparación y medición real en los tres agentes.

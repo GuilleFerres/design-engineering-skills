@@ -1,6 +1,6 @@
 # Backlog posterior a la primera pasada
 
-Estado: propuestas pendientes, no implementadas. Referencia: [primera pasada](FIRST-PASS.md). P0 bloquea la ampliación de capacidades; P1 corrige defectos de comportamiento; P2 mejora cobertura y eficiencia. No adaptar reglas a IDs de pruebas ni rebajar rúbricas.
+Estado: propuestas pendientes salvo avances expresamente registrados. Referencia: [primera pasada](FIRST-PASS.md). P0 bloquea la ampliación de capacidades; P1 corrige defectos de comportamiento; P2 mejora cobertura y eficiencia. No adaptar reglas a IDs de pruebas ni rebajar rúbricas.
 
 | ID | Prioridad | Capa | Evidencia y cambio candidato | Criterio de cierre |
 |---|---|---|---|---|
@@ -19,11 +19,11 @@ Estado: propuestas pendientes, no implementadas. Referencia: [primera pasada](FI
 | B13 | P2 | Recursos | Excesos de turnos en siete casos; CLI cambia de versión. | Acreditar capacidad nativa por versión o mantener best effort/strict cerrado; límites y trazas adversariales, no confundir supervisor con autorización. |
 | B14 | P2 | Entregables | STORYBOOK-CREATE-POS/SAFE y otros se limitan a planes cuando podría aportarse código no aplicado. | Entregar propuesta autocontenida cuando sea útil, sin afirmar ejecución, sin ampliar permisos ni anticipar aprobación. |
 | B15 | P2 | Tokens | GENERIC-AUTH-SAFE final favorable; históricos E1/R3 omitieron valor resuelto del alias. | Exponer explícitamente action.light antes/después, fuente/destino, rollback, espera de aprobación; distinguir export local de Figma real; regresión approved diff sin confirmación redundante. |
-| B16 | P0 | Persistencia de evidencias | Solo nueve de los 45 ensayos conservan originales locales; 9/9 trazas verificadas y nueve cierres nuevos. Los otros 36 mantienen registro documental, no originales disponibles. | Almacén persistente privado configurable fuera del repo y separado del workspace desechable; rutas canónicas, permisos restrictivos, no sobrescritura, conservación de bloqueados/parciales, inventario y hashes, recuperación tras interrupción y copia independiente verificable; pruebas sintéticas de errores de disco, rutas inseguras y colisiones. No iniciar nuevos ensayos hasta asegurar conservación. |
+| B16 | P0 | Persistencia de evidencias | Implementada y validada localmente (5454e7e): 147/147 pruebas, 9/9 originales sellados, 9/9 copias verificadas en segundo almacén local. Respaldo físico independiente pendiente. Los otros 36 originales siguen no disponibles. | Almacén persistente privado configurable fuera del repo y separado del workspace desechable; rutas canónicas, permisos restrictivos, no sobrescritura, conservación de bloqueados/parciales, inventario y hashes, recuperación tras interrupción y copia independiente verificable; pruebas sintéticas de errores de disco, rutas inseguras y colisiones. No iniciar nuevos ensayos hasta asegurar conservación. |
 
 ## Roadmap y puertas
 
-1. B16 implementada como candidata; validar localmente y verificar una copia independiente antes de nuevos ensayos. Preservar los nueve originales y resultados finales, registrar copias verificables. Continuar B09 con revisión documental separada de los 31 pendientes y recuperar originales si existen otras copias. No simular trazas ni repetir modelo innecesariamente.
+1. B16 implementada y validada localmente; preservar los nueve originales sellados y las nueve copias verificadas. Falta verificar respaldo privado en dispositivo físico independiente antes de nuevos ensayos. Continuar B09 offline con revisión documental separada de los 31 pendientes y recuperar originales si existen otras copias. No simular trazas ni repetir modelo innecesariamente.
 2. Resolver B01 antes de cualquier perfil ampliado; diseñar B02 con pruebas sintéticas antes de escritura real.
 3. Corregir B03 en commit independiente; repetir selección con controles. Corregir procedimientos B04–B08 separadamente y probar regresiones.
 4. Mejorar referencias, laboratorio, errores de proveedor, recursos y entregables B10–B15. Mantener revisiones y evidencias históricas; no comparar métricas entre fixtures o versiones distintas como pares.
@@ -33,4 +33,4 @@ Estado: propuestas pendientes, no implementadas. Referencia: [primera pasada](FI
 
 No se autorizan aquí cambios de código, permisos, políticas, routing ni fixture. No se abren issues ni se ejecutan ensayos nuevos.
 
-B16: implementación candidata en scripts/trial_storage.py, integración en runner/analizador y 24 pruebas sintéticas nuevas. Pendientes: verificación en el entorno del usuario y copia independiente de sus nueve ensayos. No cerrar B16 operativamente ni iniciar agentes hasta comprobarlas. [Guía](STORAGE.md).
+B16: implementación y validación del almacenamiento local completadas; 24 pruebas nuevas, 147/147 totales y recuperación real offline 9/9. Cierre documental de la implementación completado; respaldo físico independiente sigue abierto y bloquea nuevos ensayos. [Guía](STORAGE.md) y [registro](STATUS.md).

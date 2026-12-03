@@ -87,3 +87,5 @@ Primera pasada del routing completo: 44/45 selecciones observadas en 45 escenari
 ## Persistencia de evidencias (B16)
 
 El ejecutor separa la identidad persistente des-trial-* del workspace temporal de Atlas. El módulo scripts/trial_storage.py asigna directorios privados, escribe checkpoints encadenados de hashes y permite inventario, sellado y recuperación de evidence/ sin copiar perfiles o Atlas. El analizador conserva el formato y verifica los checkpoints cuando existen; los registros históricos siguen legibles. El almacenamiento no es sandbox, firma, respaldo automático ni nueva autorización. [Contrato y recuperación](tests/acceptance/STORAGE.md).
+
+Validación operativa local B16 (3 diciembre 2026): 147/147 pruebas, nueve originales sellados y nueve copias recuperadas y verificadas en segundo almacén local (117 archivos). Independencia física del soporte pendiente. [Registro](tests/acceptance/STATUS.md).

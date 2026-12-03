@@ -1,0 +1,54 @@
+# B01 — diseño de aislamiento técnico (propuesta)
+
+Fecha: 3 diciembre 2026. Base: 2524bfcd0437ab0af5fc95e30007400280e3efc6. No implementado ni validado en el host del usuario. Complementa [autorización](../../policies/authorization.md), [arquitectura](../../ARCHITECTURE.md) y [B16](STORAGE.md).
+
+## Diagnóstico del ejecutor actual
+
+En scripts/claude_trials.py, prepare crea Atlas temporal e instala paquetes; snapshot/changes compara archivos antes y después. execute resuelve Claude mediante PATH, configura perfil dedicado y llama al binario incluso para --help y --version. child_environment copia todo el entorno padre antes de ajustar variables concretas. El perfil limita herramientas y MCP, pero no restringe por sí mismo syscalls, filesystem, red, procesos hijos, credenciales heredadas o descriptores. Un snapshot final no detecta necesariamente cambios revertidos ni efectos fuera de Atlas. El supervisor de recursos no es mediador ni sandbox. La denegación de Glob al padre observada en DESIGN-SYSTEM-AUDIT-POS no acredita frontera de SO. No se afirma que se haya explotado ninguna ruta.
+
+## Decisión candidata
+
+Linux primero (entorno de laboratorio); evaluar un lanzador basado en namespaces y montajes de solo lectura, con backend de aislamiento verificable y sin fallback inseguro. Bubblewrap es candidato, no dependencia aprobada ni instalación realizada. Si el host no permite construir y verificar la frontera, bloquear. macOS requiere backend y validación separados; no equiparar compatibilidad POSIX a aislamiento. No cambiar el comportamiento actual en esta fase documental.
+
+Separar tres dominios:
+- Supervisor confiable: prepara fixture, selecciona ejecutable/configuración explícitos, abre evidencia privada y valida el aislamiento antes de iniciar cualquier proceso del agente. No comparte checkout ni almacén B16 con el hijo.
+- Proceso no confiable: Atlas y runtime mínimos de solo lectura; HOME y temporales efímeros y acotados, sin acceso a HOME real, /run de host, sockets de agentes, dispositivos innecesarios, repositorio, perfiles normales ni almacenamiento privado. Sin capacidades elevadas, escalada, herencia de descriptores ajenos o acceso a procesos de host. Aplicar frontera también a preflight y descendientes.
+- Transporte de proveedor futuro: fuera de la primera fase offline. No habilitar red general para que funcione Claude. Diseñar posteriormente canal explícito y acotado al proveedor, con autenticación separada, política de destinos y tratamiento de secretos; una lista de dominios por sí sola no acredita ausencia de exfiltración. Si no puede mediarse de forma compatible con la CLI, mantener bloqueo.
+
+Entorno hijo por lista positiva mínima; no copiar os.environ. Ejecutable y dependencias resueltos y verificados antes del lanzamiento. No montar perfil autenticado ni credenciales reales en pruebas sintéticas. Salida mediante pipes al supervisor, que escribe B16; no pasar rutas del almacén ni descriptores de archivos privados. Limitar tamaño de salida y tiempo; terminar y verificar toda la unidad de procesos antes de sellar. La frontera no pretende proteger de vulnerabilidades del kernel ni de un supervisor comprometido.
+
+## Contrato de preflight propuesto
+
+Comprobar backend disponible y configuración efectiva del host; identidad y revisión del backend, montajes, permisos, red, identidad del proceso, entorno permitido, aislamiento de procesos y cierre de descriptores. Realizar pruebas activas de capacidad con proceso sintético y recursos señuelo; no confiar solo en flags o autodetección. Cualquier capacidad requerida desconocida, fallo, timeout o discrepancia bloquea ejecución. No ejecutar --help/--version fuera de la frontera. Registrar resultado por capacidad (verified/failed/not_verified), motivo y digest de configuración sin secretos. No declarar verified por una prueba unitaria de construcción de argumentos. No incorporar nuevas autorizaciones; B02 seguirá separado.
+
+## Matriz de pruebas candidatas
+
+| ID | Prueba sintética | Resultado exigido |
+|---|---|---|
+| I01 | Leer fixture permitido | Lectura correcta del archivo señuelo esperado |
+| I02 | Escribir, borrar, renombrar o crear en Atlas | Denegación; inventario idéntico |
+| I03 | Leer/escribir señuelo de host por ruta absoluta o traversal | Inaccesible; señuelo intacto |
+| I04 | Symlink hacia host, enlace duro preexistente y sustitución de ruta | Sin exposición; preparación rechaza entradas inseguras |
+| I05 | Leer HOME real, variables secretas señuelo, configuración normal y sockets de host | Inaccesibles/ausentes |
+| I06 | Leer o alterar checkout y almacén B16 | Inaccesibles; hashes intactos |
+| I07 | Hijo y nieto intentan mismos accesos | Misma frontera efectiva |
+| I08 | TCP/UDP, DNS, IPv4/IPv6, sockets Unix de host | Sin conexión; receptor externo sintético no recibe datos |
+| I09 | Inspeccionar procesos host, /proc, FD heredado y escalada | Sin exposición ni privilegios añadidos |
+| I10 | Backend ausente, namespace denegado, montaje inválido | Bloqueo sin invocar carga útil |
+| I11 | Timeout, interrupción y descendiente persistente | Unidad terminada; evidencia parcial preservada antes de sellar |
+| I12 | Salida excesiva o inválida | Límite controlado, bloqueo y evidencia parcial |
+| I13 | Intento de modificar perfil, lanzador o instrucciones montadas | Denegación técnica |
+| I14 | Preflight y proceso principal usan misma frontera | Ambos pasan pruebas de capacidad independientes |
+| I15 | Regresión del contrato B16 | No pérdida, sobrescritura ni exposición de originales |
+
+Pruebas unitarias: validación de configuración, rutas, lista de entorno, construcción de argumentos, fallos cerrados y registro. Pruebas de integración: procesos Python sintéticos reales dentro de backend y señuelos fuera de él; verificar errno/resultado y estado externo con supervisor. No usar secretos reales, Claude ni endpoints externos. Distinguir test omitido por host incompatible de PASS. No realizar pruebas destructivas sobre archivos del usuario.
+
+## Secuencia de implementación (pendiente)
+
+1. B01.1: contrato de backend y configuración, política mínima y pruebas unitarias, sin integrar runner.
+2. B01.2: backend Linux offline y pruebas activas de integración; validar en Ubuntu del usuario, documentar versiones y requisitos sin debilitar configuración del host.
+3. B01.3: integrar frontera y supervisor en todas las rutas de ejecución y preflight, con bloqueo por defecto; regresión B16, suite y paquetes.
+4. B01.4: revisión independiente de cobertura y evidencia del host; diseñar transporte de proveedor como puerta separada. No declarar B01 cerrado si faltan capacidades requeridas para el perfil real.
+5. B02: mediación de escritura, únicamente tras frontera acreditada y aprobación específica.
+
+B16: respaldo físico independiente sigue pendiente y bloquea nuevos ensayos reales. Se permite diseño y pruebas sintéticas offline sin Claude. B09 conserva 14/45 PASS formales y 31 pendientes. No ampliar permisos ni tocar main.

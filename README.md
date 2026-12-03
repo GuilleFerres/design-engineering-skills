@@ -2,7 +2,7 @@
 
 Biblioteca de procedimientos para agentes de diseño y desarrollo, independiente del producto y del framework salvo cuando el objetivo lo exige (por ejemplo, React o Storybook).
 
-**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; 14 PASS formales documentados, 31 pendientes. Persistencia de evidencias, correcciones y publicación estable pendientes.
+**Estado: fase 8.3 — primera pasada Claude Code completada (45/45 casos). Versión de trabajo 2.0.0-alpha.8.** Selección 44/45; 14 PASS formales documentados, 31 pendientes. Persistencia B16 implementada como candidata; validación en el entorno del usuario, correcciones y publicación estable pendientes.
 
 ## Empezar
 
@@ -64,7 +64,8 @@ Laboratorio de pruebas: [Atlas](fixtures/enterprise-lab/README.md). Fase 8.2: in
 - [x] Ejecutar primera pasada de 45 casos Claude Code con routing completo.
 - [x] Consolidar evidencias y backlog documental.
 - [x] Preservar nueve ensayos restantes, comprobar hashes y registrar nueve PASS adicionales.
-- [ ] Resolver persistencia privada de evidencias (B16) antes de nuevos ensayos; recuperar originales si existen otras copias.
+- [x] Implementar almacenamiento persistente, inventario y recuperación (B16), con pruebas sintéticas.
+- [ ] Validar B16 en el entorno local y verificar una copia independiente de los nueve ensayos antes de nuevos ensayos; recuperar originales si existen otras copias.
 - [ ] Cerrar revisión formal por caso, distinguir revisión documental y acreditar aislamiento/mediación técnica.
 - [ ] Corregir routing y procedimientos; repetir regresiones y ampliar Atlas.
 - [ ] Ejecutar aceptación funcional, comparación y medición real en los tres agentes.
@@ -91,3 +92,5 @@ Enrutamiento declarativo experimental: [regla independiente](routing/README.md),
 Control de recursos experimental: detector posterior de turnos, --strict-turn-limit (bloqueo preventivo si versión/mecanismo no acreditados) y --max-tool-calls (supervisor POSIX de llamadas observadas). No son controles de autorización. Véase [límites](tests/acceptance/TURN-LIMIT.md).
 
 Validación local de recursos: 115 pruebas superadas y tres comprobaciones reales con comportamiento de control esperado. Routing ampliado experimentalmente a las 14 responsabilidades por intención y exclusiones; [guía](routing/README.md). Primera pasada de selección completada: 44/45; aceptación funcional completa pendiente. [Evidencias](tests/acceptance/FIRST-PASS.md) y [backlog](tests/acceptance/BACKLOG.md).
+
+Almacenamiento B16: [guía de evidencias privadas](tests/acceptance/STORAGE.md). El CLI guarda evidencias directamente en una raíz persistente configurable, separada del workspace temporal. No cambia los permisos del agente. Inventario, verify, seal y recover son offline.

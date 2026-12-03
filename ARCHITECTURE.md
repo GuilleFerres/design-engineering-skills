@@ -83,3 +83,7 @@ scripts/trial_resources.py separa detección de turnos reportados, verificación
 Extensión del routing: skill-selection cubre las catorce responsabilidades del catálogo mediante reglas compactas con exclusiones y resolución de solapamientos por entregable. No activa por ID de prueba, no carga cuerpos, no cambia el adaptador ni el control de recursos. Los hashes distinguen esta revisión de la regla inicial; se mantienen evidencias separadas. [Contrato](routing/README.md).
 
 Primera pasada del routing completo: 44/45 selecciones observadas en 45 escenarios estáticos; no acredita carga de instrucciones ni aceptación completa. Mantener separación entre selección, procedimiento, política declarativa y mediación técnica. [Registro](tests/acceptance/FIRST-PASS.md) y [backlog](tests/acceptance/BACKLOG.md) definen próximos pasos; no se modifica arquitectura ejecutable.
+
+## Persistencia de evidencias (B16)
+
+El ejecutor separa la identidad persistente des-trial-* del workspace temporal de Atlas. El módulo scripts/trial_storage.py asigna directorios privados, escribe checkpoints encadenados de hashes y permite inventario, sellado y recuperación de evidence/ sin copiar perfiles o Atlas. El analizador conserva el formato y verifica los checkpoints cuando existen; los registros históricos siguen legibles. El almacenamiento no es sandbox, firma, respaldo automático ni nueva autorización. [Contrato y recuperación](tests/acceptance/STORAGE.md).

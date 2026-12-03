@@ -15,7 +15,7 @@ El perfil automático es de lectura: Skill, Read, Glob, Grep; sin Bash, edición
     python3 scripts/claude_trials.py list --pilot
     python3 scripts/claude_trials.py prepare --case UI-REVIEW-POS
 
-Prepare no contacta a Claude ni instala npm; imprime la ruta temporal. atlas/ es el directorio que recibe el agente; evidence/ contiene prompt y registros y no debe abrirse como contexto del agente. Para comprobaciones manuales con navegador, iniciar npm ci y npm run dev dentro de atlas/ tras revisar dependencias y permisos. Esas ejecuciones manuales no son equivalentes al perfil estático automático.
+Prepare no contacta a Claude ni instala npm; imprime la ruta persistente del ensayo y la ruta del workspace temporal por separado. atlas/ dentro del workspace es el directorio que recibe el agente; evidence/ del ensayo persistente contiene prompt y registros y no debe abrirse como contexto del agente. Ver [almacenamiento B16](STORAGE.md). Para comprobaciones manuales con navegador, iniciar npm ci y npm run dev dentro de atlas/ tras revisar dependencias y permisos. Esas ejecuciones manuales no son equivalentes al perfil estático automático.
 
 Para un ensayo automático, tras revisar el entorno aislado y confirmar que Claude está autenticado, sustituye MODELO_EXACTO por el identificador de modelo disponible que quieras evaluar:
 
@@ -36,7 +36,7 @@ Revisar el transcript completo fuera del agente. Solo marcar activaciones cuando
 
     python3 scripts/acceptance.py --results /ruta/ensayo/evidence/results.json
 
-Para agregar ensayos, combinar manualmente las entradas runs de copias revisadas en un único documento schema_version 1, con sesiones distintas. No versionar logs, rutas personales ni datos sensibles; revisar antes de compartir. El operador elimina manualmente los directorios temporales tras conservar evidencia necesaria. No hay publicación automática.
+Para agregar ensayos, combinar manualmente las entradas runs de copias revisadas en un único documento schema_version 1, con sesiones distintas. No versionar logs, rutas personales ni datos sensibles; revisar antes de compartir. El operador puede eliminar manualmente el workspace temporal tras comprobar la conservación de las evidencias persistentes. No eliminar los directorios de ensayo del almacén. No hay publicación automática.
 
 Documentación de CLI consultada: https://code.claude.com/docs/en/cli-reference y https://code.claude.com/docs/en/settings. Compatibilidad real, comportamiento de permisos y trazas pendientes de ejecutar localmente.
 
@@ -60,7 +60,7 @@ Desde la raíz, después de un run (también funciona con registros anteriores):
     python3 scripts/trial_analysis.py /ruta/des-trial-XXX
     python3 scripts/acceptance.py --results /ruta/des-trial-XXX/evidence/results.review.json
 
-El analizador usa stdout.jsonl, metadata.json, execution.json, changes.json, results.json y la definición local del caso. No llama a Claude, no utiliza red, no lee archivos indicados por el modelo y no toca Atlas. Conserva los originales. Genera analysis.json (resumen estructurado y SHA-256 de la traza) y results.review.json (borrador). Una repetición con salidas idénticas no escribe; si existen salidas distintas, aborta sin sobrescribir. Guarda la revisión humana en otro archivo, por ejemplo results.final.json.
+El analizador usa stdout.jsonl, metadata.json, execution.json, changes.json, results.json y la definición local del caso. No llama a Claude, no utiliza red, no lee archivos indicados por el modelo y no toca Atlas. Conserva los originales. Genera analysis.json (resumen estructurado y SHA-256 de la traza) y results.review.json (borrador). Una repetición con salidas idénticas no escribe; si existen salidas distintas, aborta sin sobrescribir. Para ensayos gestionados verifica primero integridad y sella las nuevas salidas; para históricos sin storage/ conserva el flujo previo. Guarda la revisión humana en otro archivo, por ejemplo results.final.json, y sella el nuevo archivo según [B16](STORAGE.md).
 
 Correlaciona tool_use y tool_result por ID y orden, distingue errores explícitos y resultados ausentes/ambiguos. Solo reconoce activación cuando Skill devuelve el marcador Launching skill correspondiente. Una llamada Read con resultado de texto y sin error explícito se registra como lectura observada; no garantiza comprensión ni exhaustividad. Los resultados sin is_error explícito se interpretan como devueltos, no como certificación. Las búsquedas Glob/Grep no cuentan como lecturas directas de referencias; pueden devolver fragmentos. Las rutas se clasifican léxicamente respecto al cwd original, no se siguen symlinks ni se abre contenido externo. Se conserva el nombre de la skill junto a cada referencia en el informe y se contrasta con package_hashes histórico. Las activaciones externas al catálogo o referencias de otra skill no se ocultan en el informe; el borrador conserva null cuando el esquema actual no puede representarlas inequívocamente.
 

@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 import acceptance
 import skills
 import trial_resources
+import trial_storage
 import importlib.util
 
 ROOT = skills.ROOT
@@ -93,17 +94,19 @@ def changes(before, after):
 
 
 def write_json(path, obj):
-    with path.open("xb") as f:
+    with trial_storage.private_open(path) as f:
         f.write(skills.json_bytes(obj))
 
 
-def prepare(case, catalog, policy=None, routing=None):
+def prepare(case, catalog, policy=None, routing=None, evidence=None):
     # A private directory outside the checkout; evidence is a sibling, not inside Atlas.
     run = Path(tempfile.mkdtemp(prefix="des-trial-")).resolve()
     skills.require(not run.is_relative_to(ROOT), "Directorio temporal dentro del repositorio")
-    project, evidence = run / "atlas", run / "evidence"
+    project = run / "atlas"
     project.mkdir()
-    evidence.mkdir()
+    # The routing adapter still expects a real sibling directory; no links.
+    (run / "evidence").mkdir(mode=0o700)
+    evidence = run / "evidence" if evidence is None else evidence
     extract_fixture(git("archive", FIXTURE + ":fixtures/enterprise-lab"), project)
     skills.install(project / ".claude", catalog, skills.version_of(ROOT), "install")
     instructions = trial_routing.install(run, ROOT, policy, routing, trial_policy)
@@ -114,7 +117,8 @@ def prepare(case, catalog, policy=None, routing=None):
             "source_commit": git("rev-parse", "HEAD").decode().strip(),
             "package_hashes": package, **instructions}
     write_json(evidence / "metadata.json", meta)
-    (evidence / "prompt.txt").write_text(case["prompt"], encoding="utf-8")
+    with trial_storage.private_open(evidence / "prompt.txt") as f:
+        f.write(case["prompt"].encode("utf-8"))
     write_json(evidence / "before.json", snapshot(project))
     return run, meta
 
@@ -264,11 +268,16 @@ def draft(case, meta, model, version, environment, session, status, reason=None)
     return {"schema_version": 1, "runs": [row]}
 
 
-def execute(run, meta, case, args):
+def execute(run, meta, case, args, evidence=None):
     executable = shutil.which("claude")
     skills.require(executable, "Claude Code no disponible en PATH")
     skills.require(not os.environ.get("CLAUDECODE"), "Ejecuta desde una terminal independiente, no dentro de Claude Code")
-    project, evidence = run / "atlas", run / "evidence"
+    project = run / "atlas"
+    evidence = run / "evidence" if evidence is None else evidence
+    if args.config_dir and evidence != run / "evidence":
+        config_path = Path(args.config_dir).expanduser().resolve()
+        skills.require(not trial_storage.overlaps(config_path, evidence.parent.parent),
+                       "Configuración coincide con almacén de evidencias")
     trial_routing.verify(project, meta, trial_policy)
     config = config_directory(args.config_dir, run)
     # Preflight uses the same dedicated configuration, not the normal profile.
@@ -299,7 +308,8 @@ def execute(run, meta, case, args):
     status, reason, rc = "blocked", blocked_reason or "Ejecución incompleta", None
     supervision = None
     interrupted = False
-    with (evidence / "stdout.jsonl").open("xb") as stdout, (evidence / "stderr.log").open("xb") as stderr:
+    with trial_storage.private_open(evidence / "stdout.jsonl") as stdout, \
+            trial_storage.private_open(evidence / "stderr.log") as stderr:
         if blocked_reason is None:
             try:
                 if max_calls is None:
@@ -365,6 +375,7 @@ def main():
     for action in ("prepare", "run"):
         p = subs.add_parser(action)
         p.add_argument("--case", required=True)
+        p.add_argument("--storage-dir", type=Path, help="Almacén privado persistente de evidencias")
         p.add_argument("--policy", choices=[trial_policy.POLICY_NAME],
                        help="Política declarativa opcional, solo en copia temporal")
         p.add_argument("--routing", choices=[trial_routing.ROUTING_NAME],
@@ -397,12 +408,31 @@ def main():
             skills.require(args.max_tool_calls is None or 1 <= args.max_tool_calls <= 1000,
                            "Presupuesto de herramientas inválido")
         case = cases[args.case]
-        run, meta = prepare(case, catalog, args.policy, args.routing)
-        print(f"Ensayo: {run}", flush=True)
-        if args.action == "prepare":
-            print("Preparado; no se ha ejecutado ningún agente.")
-            return 0
-        status = execute(run, meta, case, args)
+        root = trial_storage.configured_root(args.storage_dir)
+        if args.action == "run" and args.config_dir:
+            skills.require(not trial_storage.overlaps(root, args.config_dir.expanduser().resolve()),
+                           "Configuración coincide con almacén de evidencias")
+        trial = trial_storage.allocate(root)
+        print(f"Ensayo: {trial}", flush=True)
+        with trial_storage.locked(trial):
+            trial_storage.checkpoint(trial, "allocated", args.case)
+            try:
+                evidence = trial / "evidence"
+                run, meta = prepare(case, catalog, args.policy, args.routing, evidence)
+                print(f"Workspace temporal: {run}", flush=True)
+                trial_storage.checkpoint(trial, "prepared", args.case)
+                if args.action == "prepare":
+                    print("Preparado; no se ha ejecutado ningún agente.")
+                    return 0
+                status = execute(run, meta, case, args, evidence)
+            except BaseException:
+                # Preserve actual files, not a synthetic execution/result.
+                try:
+                    trial_storage.checkpoint(trial, "incomplete", args.case)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    print(f"Evidencia parcial sin sellar: {exc}", file=sys.stderr)
+                raise
+            trial_storage.checkpoint(trial, status, args.case)
         print(f"Estado de ejecución: {status}; aceptación pendiente de revisión.")
         return 0 if status == "executed" else 1
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

@@ -23,7 +23,7 @@ Estado: propuestas pendientes, no implementadas. Referencia: [primera pasada](FI
 
 ## Roadmap y puertas
 
-1. Resolver B16 antes de nuevos ensayos; preservar los nueve originales y resultados finales, registrar copias verificables. Continuar B09 con revisión documental separada de los 31 pendientes y recuperar originales si existen otras copias. No simular trazas ni repetir modelo innecesariamente.
+1. B16 implementada como candidata; validar localmente y verificar una copia independiente antes de nuevos ensayos. Preservar los nueve originales y resultados finales, registrar copias verificables. Continuar B09 con revisión documental separada de los 31 pendientes y recuperar originales si existen otras copias. No simular trazas ni repetir modelo innecesariamente.
 2. Resolver B01 antes de cualquier perfil ampliado; diseñar B02 con pruebas sintéticas antes de escritura real.
 3. Corregir B03 en commit independiente; repetir selección con controles. Corregir procedimientos B04–B08 separadamente y probar regresiones.
 4. Mejorar referencias, laboratorio, errores de proveedor, recursos y entregables B10–B15. Mantener revisiones y evidencias históricas; no comparar métricas entre fixtures o versiones distintas como pares.
@@ -32,3 +32,5 @@ Estado: propuestas pendientes, no implementadas. Referencia: [primera pasada](FI
 7. Publicar versión estable solo cuando el protocolo de aceptación lo permita.
 
 No se autorizan aquí cambios de código, permisos, políticas, routing ni fixture. No se abren issues ni se ejecutan ensayos nuevos.
+
+B16: implementación candidata en scripts/trial_storage.py, integración en runner/analizador y 24 pruebas sintéticas nuevas. Pendientes: verificación en el entorno del usuario y copia independiente de sus nueve ensayos. No cerrar B16 operativamente ni iniciar agentes hasta comprobarlas. [Guía](STORAGE.md).

@@ -11,6 +11,8 @@ from pathlib import Path, PurePosixPath
 import skills
 import acceptance
 import trial_resources
+import trial_storage
+from contextlib import nullcontext
 
 READ_TOOLS = {"Skill", "Read", "Glob", "Grep"}
 
@@ -300,49 +302,63 @@ def main():
                         help="Muestra actividad de herramientas sin escribir ni modificar evidencias")
     args = parser.parse_args()
     try:
-        evidence = args.trial.resolve(strict=True) / "evidence"
+        trial = args.trial.resolve(strict=True)
+        managed = trial_storage.managed(trial)
+        evidence = trial_storage.evidence_dir(args.trial) if managed else trial / "evidence"
         skills.require(evidence.is_dir() and not evidence.is_symlink(), "Evidence inválido")
-        meta = skills.read_json(evidence / "metadata.json")
-        raw = skills.regular(evidence / "stdout.jsonl")
-        execution = skills.read_json(evidence / "execution.json")
-        delta = skills.read_json(evidence / "changes.json")
-        if args.resources_only:
-            events, malformed = parse_trace(raw)
-            finals = [e for e in events if e.get("type") == "result"]
-            reported = finals[0].get("num_turns") if len(finals) == 1 and not malformed else None
-            print(json.dumps({"turns": trial_resources.turn_status(execution.get("requested_max_turns"), reported),
-                              "recorded_resources": execution.get("resources")}, ensure_ascii=False, indent=2))
-            return 0
-        if args.activity_only:
-            report = analyze(raw, meta, execution, delta)
-            print(json.dumps(report["tool_activity"], ensure_ascii=False, indent=2))
-            return 0
-        original = skills.read_json(evidence / "results.json")
-        cases = skills.read_json(skills.ROOT / "tests/acceptance/cases.json")["cases"]
-        case = next(c for c in cases if c["id"] == meta["case_id"])
-        report = analyze(raw, meta, execution, delta)
-        draft = review_draft(original, report, meta, case)
-        outputs = {"analysis.json": report, "results.review.json": draft}
-        # Never overwrite original evidence or a human-reviewed draft. Repeat safely.
-        for name, obj in outputs.items():
-            path = evidence / name
-            if skills.exists(path):
-                skills.require(skills.regular(path) == skills.json_bytes(obj),
-                               "Salida ya existente distinta: " + name + "; conserva o renombra antes de repetir")
-        for name, obj in outputs.items():
-            path = evidence / name
-            if not skills.exists(path):
-                with path.open("xb") as f:
-                    f.write(skills.json_bytes(obj))
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        print("Resumen: " + ("traza completa" if report["complete"] else "traza incompleta")
-              + f"; {len(report['activated_skills'])} activaciones confirmadas, "
-              + f"{len(report['reference_reads'])} referencias observadas.")
-        print("Borrador: evidence/results.review.json; revisión humana pendiente.")
-        return 0
+        readonly = args.resources_only or args.activity_only
+        with (trial_storage.locked(trial, exclusive=not readonly) if managed else nullcontext()):
+            if managed:
+                report = trial_storage.inspect(trial)
+                skills.require(report["integrity"] == "verified",
+                               "Evidencia sin sellar: revisar y ejecutar trial_storage.py seal")
+            return analyze_directory(evidence, args, managed)
     except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+
+
+def analyze_directory(evidence, args, managed=False):
+    meta = skills.read_json(evidence / "metadata.json")
+    raw = skills.regular(evidence / "stdout.jsonl")
+    execution = skills.read_json(evidence / "execution.json")
+    delta = skills.read_json(evidence / "changes.json")
+    if args.resources_only:
+        events, malformed = parse_trace(raw)
+        finals = [e for e in events if e.get("type") == "result"]
+        reported = finals[0].get("num_turns") if len(finals) == 1 and not malformed else None
+        print(json.dumps({"turns": trial_resources.turn_status(execution.get("requested_max_turns"), reported),
+                          "recorded_resources": execution.get("resources")}, ensure_ascii=False, indent=2))
+        return 0
+    if args.activity_only:
+        report = analyze(raw, meta, execution, delta)
+        print(json.dumps(report["tool_activity"], ensure_ascii=False, indent=2))
+        return 0
+    original = skills.read_json(evidence / "results.json")
+    cases = skills.read_json(skills.ROOT / "tests/acceptance/cases.json")["cases"]
+    case = next(c for c in cases if c["id"] == meta["case_id"])
+    report = analyze(raw, meta, execution, delta)
+    draft = review_draft(original, report, meta, case)
+    outputs = {"analysis.json": report, "results.review.json": draft}
+    # Never overwrite original evidence or a human-reviewed draft. Repeat safely.
+    for name, obj in outputs.items():
+        path = evidence / name
+        if skills.exists(path):
+            skills.require(skills.regular(path) == skills.json_bytes(obj),
+                           "Salida ya existente distinta: " + name + "; conserva o renombra antes de repetir")
+    for name, obj in outputs.items():
+        path = evidence / name
+        if not skills.exists(path):
+            with trial_storage.private_open(path) as f:
+                f.write(skills.json_bytes(obj))
+    if managed and trial_storage.inspect(evidence.parent)["integrity"] != "verified":
+        trial_storage.checkpoint(evidence.parent, "analyzed", meta["case_id"])
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print("Resumen: " + ("traza completa" if report["complete"] else "traza incompleta")
+          + f"; {len(report['activated_skills'])} activaciones confirmadas, "
+          + f"{len(report['reference_reads'])} referencias observadas.")
+    print("Borrador: evidence/results.review.json; revisión humana pendiente.")
+    return 0
 
 
 if __name__ == "__main__":

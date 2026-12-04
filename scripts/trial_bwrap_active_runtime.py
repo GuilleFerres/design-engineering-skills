@@ -15,6 +15,9 @@ from trial_bwrap_runtime import manifest
 
 PATHS = ("/usr", "/lib", "/lib64", "/home", "/usr/bin/python3", "/bin/sh")
 EXPECTED = b"ACTIVE_RUNTIME_OK\n"
+STAGES = ("close_range", "empty_environment", "fd3_closed",
+          *("absent:"+path for path in PATHS), "readonly_runtime", "write_marker")
+FAILURES = {20+i: stage for i, stage in enumerate(STAGES)}
 
 
 def image():
@@ -27,9 +30,12 @@ def image():
     def mov(reg, value):
         emit(reg)
         code.extend(struct.pack("<I", value))
+    failures = []
     def branch():
         emit("0f85")
-        patches.append((len(code), "fail"))
+        label = "fail"+str(len(failures))
+        failures.append(label)
+        patches.append((len(code), label))
         code.extend(bytes(4))
     def pointer(label):
         emit("488d3d")
@@ -80,10 +86,14 @@ def image():
     expect(len(EXPECTED))
     mov("b8", 60)
     emit("31ff0f05")
-    labels = {"fail":len(code)}
-    mov("b8", 60)
-    mov("bf", 1)
-    emit("0f05")
+    labels = {}
+    if len(failures) != len(STAGES):
+        raise ValueError("Unexpected stage inventory")
+    for i, label in enumerate(failures):
+        labels[label] = len(code)
+        mov("b8", 60)
+        mov("bf", 20+i)
+        emit("0f05")
     data["message"] = EXPECTED
     for label, value in data.items():
         labels[label] = len(code)
@@ -135,6 +145,9 @@ def probe():
                                       close_fds=True,timeout=10,check=False)
                 report["checks"]["active_checks_passed"]=result.stdout==EXPECTED and result.returncode==0
                 report["checks"]["stderr_empty"]=not result.stderr
+                report["returncode"]=result.returncode
+                if not report["checks"]["active_checks_passed"]:
+                    report["failed_stage"]=FAILURES.get(result.returncode,"unclassified")
                 verify(fd)
                 report["checks"]["runtime_unchanged"]=anchor.revalidate(str(root),fd,baseline)
         report.update(active_runtime="observed_success" if all(report["checks"].values()) else "failed",

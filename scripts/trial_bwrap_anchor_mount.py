@@ -9,6 +9,22 @@ import tempfile
 import trial_bwrap_anchor as anchor
 import trial_bwrap_probe as startup
 
+# Trusted bootstrap: close inherited descriptors before the fixed workload.
+# No user/agent code runs before this transition.
+BOOTSTRAP = r'''
+import errno, os, sys
+for name in os.listdir("/proc/self/fd"):
+    fd = int(name)
+    if fd > 2:
+        try:
+            os.close(fd)
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                raise
+os.execve("/usr/bin/python3",
+          ["/usr/bin/python3", "-I", "-B", "-c", sys.argv[1], *sys.argv[2:]], {})
+'''
+
 PAYLOAD = r'''
 import errno, json, os, sys
 from pathlib import Path
@@ -49,7 +65,7 @@ def command(fd):
     st = os.fstat(fd)
     return startup.probe_command()[:-3] + [
         "--cap-drop", "ALL", "--ro-bind", f"/proc/self/fd/{fd}", "/atlas",
-        "--", "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD,
+        "--", "/usr/bin/python3", "-I", "-B", "-c", BOOTSTRAP, PAYLOAD,
         str(st.st_dev), str(st.st_ino)]
 
 

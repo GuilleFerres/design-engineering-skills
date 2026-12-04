@@ -18,6 +18,9 @@ class AnchorTests(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         self.file = self.root / "file"
         self.file.write_bytes(b"synthetic")
+        self.file.chmod(0o600)
+        self.root.chmod(0o700)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
 
     def test_baseline_and_revalidation(self):
         with a.anchor(str(self.root)) as (fd, baseline):
@@ -49,7 +52,7 @@ class AnchorTests(unittest.TestCase):
         inode = self.file.stat().st_ino
         def fake(fd):
             return original(fd) + (1 if os.fstat(fd).st_ino == inode else 0)
-        with patch.object(a, "mount_id", side_effect=fake), self.assertRaises(ValueError):
+        with patch.object(a, "mount_id", side_effect=fake), self.assertRaisesRegex(ValueError, "Fixture identity or mount changed"):
             with a.anchor(str(self.root)):
                 pass
 
@@ -81,12 +84,12 @@ class AnchorTests(unittest.TestCase):
             pass
 
     def test_byte_budget(self):
-        with patch.object(a, "MAX_BYTES", 1), self.assertRaises(ValueError), a.anchor(str(self.root)):
+        with patch.object(a, "MAX_BYTES", 1), self.assertRaisesRegex(ValueError, "Fixture byte limit exceeded"), a.anchor(str(self.root)):
             pass
 
     def test_depth_budget(self):
-        (self.root / "nested").mkdir()
-        with patch.object(a, "MAX_DEPTH", 0), self.assertRaises(ValueError), a.anchor(str(self.root)):
+        (self.root / "nested").mkdir(mode=0o700)
+        with patch.object(a, "MAX_DEPTH", 0), self.assertRaisesRegex(ValueError, "Fixture depth exceeded"), a.anchor(str(self.root)):
             pass
 
     def test_fifo_rejected(self):

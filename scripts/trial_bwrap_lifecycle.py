@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import trial_bwrap_probe as startup
+from trial_bwrap_supervisor import ResourcePolicy, CaptureBudget
 
 LIMIT = 4096
 TIMEOUT = 4.0
@@ -123,13 +124,10 @@ def cancel_pid1(fd):
     signal.pidfd_send_signal(fd, signal.SIGKILL)
 
 
-def capture(mode, host_ns):
+def capture(mode, host_ns, policy=None):
     """Bound combined retained bytes; signal only a pinned namespace init."""
-    buffers = {"stdout": bytearray(), "stderr": bytearray()}
-    eof = set()
-    reason = None
-    overflow_stream = None
-    total = 0
+    policy = policy if policy is not None else ResourcePolicy(TIMEOUT, LIMIT)
+    budget = CaptureBudget(policy)
     killed = False
     start = time.monotonic()
     info_r, info_w = os.pipe()
@@ -144,7 +142,7 @@ def capture(mode, host_ns):
         raise
     finally:
         os.close(info_w)
-    deadline = start + TIMEOUT
+    deadline = start + policy.timeout_seconds
     cleanup_deadline = None
     pidfd = None
     pid1_signal_sent = False
@@ -157,17 +155,17 @@ def capture(mode, host_ns):
         finally:
             proc.stdin.close()
         with selectors.DefaultSelector() as selector:
-            for name in buffers:
+            for name in budget.buffers:
                 pipe = getattr(proc, name)
                 os.set_blocking(pipe.fileno(), False)
                 selector.register(pipe, selectors.EVENT_READ, name)
             while True:
                 now = time.monotonic()
-                if len(eof) == 2 and proc.poll() is not None and pidfd_exited(pidfd):
+                if len(budget.eof) == 2 and proc.poll() is not None and pidfd_exited(pidfd):
                     break
-                if reason is None and now >= deadline:
-                    reason = "timeout"
-                if reason is not None and cleanup_deadline is None:
+                if budget.reason is None and now >= deadline:
+                    budget.stop("timeout")
+                if budget.reason is not None and cleanup_deadline is None:
                     if not pidfd_exited(pidfd):
                         cancel_pid1(pidfd)
                         pid1_signal_sent = True
@@ -184,18 +182,12 @@ def capture(mode, host_ns):
                             continue
                         name = key.data
                         if not chunk:
-                            eof.add(name)
+                            budget.finish_stream(name)
                             selector.unregister(key.fileobj)
                             continue
-                        room = max(0, LIMIT-total)
-                        retained = chunk[:room]
-                        buffers[name].extend(retained)
-                        total += len(retained)
-                        if len(chunk) > room and reason is None:
-                            reason = "output_limit"
-                            overflow_stream = name
+                        budget.feed(name, chunk)
                 except KeyboardInterrupt:
-                    reason = reason or "interrupted"
+                    budget.stop("interrupted")
     finally:
         try:
             if pidfd is not None and not pidfd_exited(pidfd):
@@ -215,16 +207,13 @@ def capture(mode, host_ns):
             os.close(info_r)
             if pidfd is not None:
                 os.close(pidfd)
-            for name in buffers:
+            for name in budget.buffers:
                 getattr(proc, name).close()
-    return {"reason": reason, "returncode": proc.returncode,
+    return {**budget.result(), "returncode": proc.returncode,
             "launcher_reaped": proc.returncode is not None,
-            "launcher_killed": killed, "both_pipes_eof": len(eof) == 2,
+            "launcher_killed": killed,
             "pid1_identified": pidfd is not None, "pid1_signal_sent": pid1_signal_sent,
             "pid1_exit_observed": pid1_exit_observed,
-            "overflow_stream": overflow_stream,
-            "stdout": bytes(buffers["stdout"]), "stderr": bytes(buffers["stderr"]),
-            "retained_bytes": total,
             "elapsed_seconds": time.monotonic()-start}
 
 

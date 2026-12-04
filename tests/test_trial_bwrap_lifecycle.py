@@ -1,4 +1,6 @@
 import hashlib
+import os
+import signal
 import subprocess
 import sys
 import unittest
@@ -25,18 +27,19 @@ class LifecycleTests(unittest.TestCase):
         elif stream == "stderr":
             err = b"x" * (life.LIMIT-len(out))
         return dict(reason=reason, returncode=-9 if reason else 0,
-                    launcher_reaped=True, launcher_killed=bool(reason),
+                    launcher_reaped=True, launcher_killed=False,
+                    pid1_identified=True, pid1_signal_sent=bool(reason), pid1_exit_observed=True,
                     both_pipes_eof=True, overflow_stream=stream, stdout=out,
                     stderr=err, retained_bytes=len(out)+len(err), elapsed_seconds=1)
 
     def test_fixed_command(self):
-        argv = life.probe_command("timeout", "net:synthetic")
+        argv = life.probe_command("timeout", "pid:synthetic", 9)
         self.assertIn("--as-pid-1", argv)
         self.assertIn("--die-with-parent", argv)
         self.assertIn("--unshare-all", argv)
         self.assertNotIn("--share-net", argv)
         with self.assertRaises(ValueError):
-            life.probe_command("arbitrary", "synthetic")
+            life.probe_command("arbitrary", "synthetic", 9)
 
     def test_expected_scenarios(self):
         for mode in life.SCENARIOS:
@@ -50,7 +53,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_timeout_without_kill_blocks(self):
         result = self.example("timeout")
-        result["launcher_killed"] = False
+        result["pid1_signal_sent"] = False
         self.assertFalse(life.assess("timeout", result)["expected_stop"])
 
     def test_eof_and_reap_required(self):
@@ -86,7 +89,7 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(life.startup, "startup_probe", return_value={"startup": "observed_success"}), patch.object(life, "capture", side_effect=lambda mode, ns: self.example(mode)):
             report = life.lifecycle_probe()
         self.assertEqual(report["lifecycle"], "observed_success")
-        self.assertEqual(len(report["checks"]), 30)
+        self.assertEqual(len(report["checks"]), 45)
         self.assertFalse(report["boundary_verified"])
         self.assertFalse(report["execution_allowed"])
         self.assertEqual(report["observations"]["normal"]["stdout_sha256"],
@@ -101,13 +104,46 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(report["lifecycle"], "failed")
         self.assertFalse(report["execution_allowed"])
 
+    def test_namespace_exit_required(self):
+        result = self.example("timeout")
+        result["pid1_exit_observed"] = False
+        self.assertFalse(life.assess("timeout", result)["namespace_init_exited"])
+
+    def test_launcher_fallback_not_success(self):
+        result = self.example("timeout")
+        result["launcher_killed"] = True
+        self.assertFalse(life.assess("timeout", result)["no_launcher_kill_fallback"])
+
+    def test_identity_rejects_host_pid(self):
+        r, w = os.pipe()
+        try:
+            os.write(w, ('{"child-pid": %d}' % os.getpid()).encode())
+            os.close(w)
+            w = None
+            from unittest.mock import Mock
+            with patch.object(life.os, "pidfd_open") as open_fd:
+                with self.assertRaises(ValueError):
+                    life.identify_pid1(Mock(pid=123), r, life.time.monotonic()+1)
+                open_fd.assert_not_called()
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+
+    def test_cancel_uses_pidfd_only(self):
+        with patch.object(life.signal, "pidfd_send_signal") as send:
+            life.cancel_pid1(42)
+        send.assert_called_once_with(42, signal.SIGKILL)
+
     def test_capture_real_bounded_subprocess(self):
-        # Exercise the actual selector without Bubblewrap or descendants.
-        command = [sys.executable, "-c", "import os,time; os.write(2,b'x'*8192); time.sleep(3)"]
-        with patch.object(life, "probe_command", return_value=command):
+        # Exercise the actual selector and pidfd on our own fixed child.
+        command = [sys.executable, "-c", "import os,time; os.read(0,1); os.write(2,b'x'*8192); time.sleep(3)"]
+        with patch.object(life, "probe_command", return_value=command), patch.object(life, "identify_pid1", side_effect=lambda proc, fd, deadline: os.pidfd_open(proc.pid)):
             result = life.capture("stderr_limit", "synthetic")
         self.assertEqual(result["reason"], "output_limit")
         self.assertEqual(result["overflow_stream"], "stderr")
         self.assertEqual(result["retained_bytes"], life.LIMIT)
         self.assertTrue(result["launcher_reaped"])
         self.assertTrue(result["both_pipes_eof"])
+        self.assertTrue(result["pid1_exit_observed"])
+        self.assertTrue(result["pid1_signal_sent"])

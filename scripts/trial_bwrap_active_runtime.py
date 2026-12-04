@@ -1,0 +1,154 @@
+"""B01.4b.3: fixed static runtime checks; no agent execution."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import struct
+import subprocess
+import sys
+import tempfile
+
+import trial_bwrap_minimal_runtime as minimal
+import trial_bwrap_anchor as anchor
+from trial_bwrap_runtime import manifest
+
+PATHS = ("/usr", "/lib", "/lib64", "/home", "/usr/bin/python3", "/bin/sh")
+EXPECTED = b"ACTIVE_RUNTIME_OK\n"
+
+
+def image():
+    # Fixed x86-64 code: close_range, check envp, fcntl, access, open, write, exit.
+    code = bytearray()
+    patches = []
+    data = {}
+    def emit(hexcode):
+        code.extend(bytes.fromhex(hexcode))
+    def mov(reg, value):
+        emit(reg)
+        code.extend(struct.pack("<I", value))
+    def branch():
+        emit("0f85")
+        patches.append((len(code), "fail"))
+        code.extend(bytes(4))
+    def pointer(label):
+        emit("488d3d")
+        patches.append((len(code), label))
+        code.extend(bytes(4))
+    def expect(value):
+        emit("483d")
+        code.extend(struct.pack("<i", value))
+        branch()
+    # Close all nonstandard descriptors before checking anything else.
+    mov("b8", 436)
+    mov("bf", 3)
+    mov("be", 0xffffffff)
+    emit("31d20f05")
+    expect(0)
+    # argc=1, argv[0], NULL, envp[0] must be NULL.
+    emit("48837c241800")
+    branch()
+    # Verify a deliberately inherited descriptor (fixed slot 3 not assumed):
+    # close_range success is the kernel guarantee; check slot 3 as a sentinel.
+    mov("b8", 72)
+    mov("bf", 3)
+    mov("be", 1)
+    emit("0f05")
+    expect(-9)
+    for i, path in enumerate(PATHS):
+        label = "path"+str(i)
+        data[label] = path.encode()+b"\0"
+        mov("b8", 21)
+        pointer(label)
+        emit("31f60f05")
+        expect(-2)
+    # Try creating a new file, avoiding ETXTBSY on the running executable.
+    data["write"] = b"/runtime/bin/denied\0"
+    mov("b8", 2)
+    pointer("write")
+    mov("be", 0xc1)
+    mov("ba", 0o600)
+    emit("0f05")
+    expect(-30)
+    mov("b8", 1)
+    mov("bf", 1)
+    emit("488d35")
+    patches.append((len(code), "message"))
+    code.extend(bytes(4))
+    mov("ba", len(EXPECTED))
+    emit("0f05")
+    expect(len(EXPECTED))
+    mov("b8", 60)
+    emit("31ff0f05")
+    labels = {"fail":len(code)}
+    mov("b8", 60)
+    mov("bf", 1)
+    emit("0f05")
+    data["message"] = EXPECTED
+    for label, value in data.items():
+        labels[label] = len(code)
+        code.extend(value)
+    for offset, label in patches:
+        struct.pack_into("<i", code, offset, labels[label]-offset-4)
+    base, offset = 0x400000, 120
+    size = offset+len(code)
+    return (struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01"+bytes(9),
+                        2,62,1,base+offset,64,0,0,64,56,1,0,0,0)
+            +struct.pack("<IIQQQQQQ",1,5,0,base,base,size,size,4096)+code)
+
+
+def prepare(root):
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    (root/"bin").mkdir(mode=0o700)
+    (root/"bin").chmod(0o700)
+    fd = os.open(root/"bin/probe", os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as out:
+        out.write(image())
+        out.flush()
+        os.fchmod(out.fileno(),0o500)
+
+
+def verify(fd):
+    if manifest(fd) != (("bin/probe",(hashlib.sha256(image()).hexdigest(),0o500)),):
+        raise ValueError("Active runtime manifest mismatch")
+
+
+def probe():
+    report = {"schema_version":1,"active_runtime":"not_verified","reason":"unsupported_host",
+              "checks":{},"execution_allowed":False,"boundary_verified":False}
+    if sys.platform != "linux" or platform.machine() != "x86_64" or os.geteuid()==0:
+        return report
+    if not os.access(minimal.startup.BWRAP,os.X_OK):
+        report["reason"]="backend_unavailable"
+        return report
+    try:
+        with tempfile.TemporaryDirectory(prefix="des-active-runtime-",dir="/tmp") as directory:
+            root=Path(directory)/"runtime"
+            prepare(root)
+            with anchor.anchor(str(root)) as (fd, baseline):
+                verify(fd)
+                anchor.revalidate(str(root),fd,baseline)
+                report["checks"]["manifest_valid"]=True
+                result=subprocess.run(minimal.command(fd),cwd="/",env={"LANG":"C","DES_SYNTHETIC_ENV":"sentinel"},
+                                      stdin=subprocess.DEVNULL,capture_output=True,pass_fds=(fd,),
+                                      close_fds=True,timeout=10,check=False)
+                report["checks"]["active_checks_passed"]=result.stdout==EXPECTED and result.returncode==0
+                report["checks"]["stderr_empty"]=not result.stderr
+                verify(fd)
+                report["checks"]["runtime_unchanged"]=anchor.revalidate(str(root),fd,baseline)
+        report.update(active_runtime="observed_success" if all(report["checks"].values()) else "failed",
+                      reason="fixed_active_checks_only" if all(report["checks"].values()) else "check_failed")
+    except KeyboardInterrupt:
+        report.update(active_runtime="failed",reason="interrupted")
+    except (OSError,ValueError,subprocess.TimeoutExpired):
+        report.update(active_runtime="failed",reason="runtime_error")
+    return report
+
+
+if __name__=="__main__":
+    if len(sys.argv)!=1:
+        sys.exit("No arguments accepted")
+    report=probe()
+    print(json.dumps(report,sort_keys=True))
+    sys.exit(0 if report["active_runtime"]=="observed_success" else 1)

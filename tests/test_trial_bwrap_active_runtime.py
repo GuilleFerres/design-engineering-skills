@@ -85,3 +85,14 @@ class ActiveRuntimeTests(unittest.TestCase):
     def test_unknown_failure_not_guessed(self):
         report=self.simulated(subprocess.CompletedProcess([],127,b"",b""))
         self.assertEqual(report["failed_stage"],"unclassified")
+
+    def test_unexpected_environment_rejected_by_real_elf(self):
+        if sys.platform!="linux" or active.platform.machine()!="x86_64":
+            self.skipTest("Linux x86-64 required")
+        for env in ({"DES_SYNTHETIC_ENV":"sentinel"}, {"PWD":"/other"},
+                    {"PWD":"/","DES_SYNTHETIC_ENV":"sentinel"}):
+            with self.subTest(env=env):
+                result=subprocess.run([str(self.root/"bin/probe")],env=env,
+                                      capture_output=True,timeout=5,check=False)
+                self.assertEqual(active.FAILURES.get(result.returncode),"empty_environment")
+                self.assertEqual(result.stdout,b"")

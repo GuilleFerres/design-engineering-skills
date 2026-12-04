@@ -51,9 +51,36 @@ def image():
     mov("be", 0xffffffff)
     emit("31d20f05")
     expect(0)
-    # argc=1, argv[0], NULL, envp[0] must be NULL.
-    emit("48837c241800")
+    # Bubblewrap 0.9.0 sets PWD after --clearenv. Permit only its exact
+    # synthetic PWD=/ at bootstrap, then exec the fixed image with envp
+    # pointing to a NULL entry. The second entry must have empty envp.
+    # argc=1 and argv[1]=NULL are guaranteed by the fixed command.
+    emit("48837c241800")  # cmp qword [rsp+24], 0
+    emit("0f84")          # je environment_ready
+    patches.append((len(code), "environment_ready"))
+    code.extend(bytes(4))
+    emit("488b442418")    # mov rax, [rsp+24]
+    emit("81385057443d")  # cmp dword [rax], 'PWD='
     branch()
+    env_failure = failures[-1]
+    def env_reject():
+        emit("0f85")
+        patches.append((len(code), env_failure))
+        code.extend(bytes(4))
+    emit("668178042f00")  # cmp word [rax+4], '/\\0'
+    env_reject()
+    emit("48837c242000")  # cmp qword [rsp+32], 0 (no second variable)
+    env_reject()
+    data["self"] = b"/runtime/bin/probe\\0"
+    mov("b8", 59)        # execve
+    pointer("self")
+    emit("488d742408")    # lea rsi, [rsp+8] (argv)
+    emit("488d542420")    # lea rdx, [rsp+32] (empty envp)
+    emit("0f05")
+    emit("e9")            # execve returned: fail closed
+    patches.append((len(code), env_failure))
+    code.extend(bytes(4))
+    environment_ready = len(code)
     # Verify a deliberately inherited descriptor (fixed slot 3 not assumed):
     # close_range success is the kernel guarantee; check slot 3 as a sentinel.
     mov("b8", 72)
@@ -86,7 +113,7 @@ def image():
     expect(len(EXPECTED))
     mov("b8", 60)
     emit("31ff0f05")
-    labels = {}
+    labels = {"environment_ready": environment_ready}
     if len(failures) != len(STAGES):
         raise ValueError("Unexpected stage inventory")
     for i, label in enumerate(failures):

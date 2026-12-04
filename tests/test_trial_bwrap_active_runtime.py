@@ -45,7 +45,7 @@ class ActiveRuntimeTests(unittest.TestCase):
         if sys.platform!="linux" or active.platform.machine()!="x86_64":
             self.skipTest("Linux x86-64 required")
         result=subprocess.run([str(self.root/"bin/probe")],env={},capture_output=True,timeout=5)
-        self.assertEqual(result.returncode,1)
+        self.assertEqual(active.FAILURES.get(result.returncode),"absent:/usr")
         self.assertEqual(result.stdout,b"")
 
     def test_unsupported_host(self):
@@ -73,3 +73,15 @@ class ActiveRuntimeTests(unittest.TestCase):
     def test_stderr_fails(self):
         report=self.simulated(subprocess.CompletedProcess([],0,active.EXPECTED,b"unexpected"))
         self.assertEqual(report["active_runtime"],"failed")
+
+    def test_failure_stage_reported(self):
+        for code, stage in active.FAILURES.items():
+            with self.subTest(stage=stage):
+                report=self.simulated(subprocess.CompletedProcess([],code,b"",b""))
+                self.assertEqual(report["active_runtime"],"failed")
+                self.assertEqual(report["failed_stage"],stage)
+                self.assertEqual(report["returncode"],code)
+
+    def test_unknown_failure_not_guessed(self):
+        report=self.simulated(subprocess.CompletedProcess([],127,b"",b""))
+        self.assertEqual(report["failed_stage"],"unclassified")

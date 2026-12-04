@@ -125,14 +125,18 @@ def cancel_pid1(fd):
 
 
 def capture(mode, host_ns, policy=None):
-    """Bound combined retained bytes; signal only a pinned namespace init."""
+    return _capture_fixed(lambda fd: probe_command(mode, host_ns, fd), policy)
+
+
+def _capture_fixed(command_factory, policy=None):
+    """Internal trusted probe adapter; not an agent execution API."""
     policy = policy if policy is not None else ResourcePolicy(TIMEOUT, LIMIT)
     budget = CaptureBudget(policy)
     killed = False
     start = time.monotonic()
     info_r, info_w = os.pipe()
     try:
-        proc = subprocess.Popen(probe_command(mode, host_ns, info_w), cwd="/",
+        proc = subprocess.Popen(command_factory(info_w), cwd="/",
                                 env={"LANG": "C"}, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 close_fds=True, pass_fds=(info_w,), bufsize=0,

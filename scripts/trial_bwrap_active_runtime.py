@@ -18,6 +18,9 @@ EXPECTED = b"ACTIVE_RUNTIME_OK\n"
 STAGES = ("close_range", "empty_environment", "fd3_closed",
           *("absent:"+path for path in PATHS), "readonly_runtime", "write_marker")
 FAILURES = {20+i: stage for i, stage in enumerate(STAGES)}
+ENV_DETAILS = {41: "unexpected_variable", 42: "unexpected_pwd_value",
+               43: "additional_variable", 44: "execve_returned"}
+FAILURES.update(dict.fromkeys(ENV_DETAILS, "empty_environment"))
 
 
 def image():
@@ -63,22 +66,23 @@ def image():
     emit("81385057443d")  # cmp dword [rax], 'PWD='
     branch()
     env_failure = failures[-1]
-    def env_reject():
+    patches[-1] = (patches[-1][0], "env41")
+    def env_reject(detail):
         emit("0f85")
-        patches.append((len(code), env_failure))
+        patches.append((len(code), "env"+str(detail)))
         code.extend(bytes(4))
     emit("668178042f00")  # cmp word [rax+4], '/\\0'
-    env_reject()
+    env_reject(42)
     emit("48837c242000")  # cmp qword [rsp+32], 0 (no second variable)
-    env_reject()
-    data["self"] = b"/runtime/bin/probe\\0"
+    env_reject(43)
+    data["self"] = b"/runtime/bin/probe\0"
     mov("b8", 59)        # execve
     pointer("self")
     emit("488d742408")    # lea rsi, [rsp+8] (argv)
     emit("488d542420")    # lea rdx, [rsp+32] (empty envp)
     emit("0f05")
     emit("e9")            # execve returned: fail closed
-    patches.append((len(code), env_failure))
+    patches.append((len(code), "env44"))
     code.extend(bytes(4))
     environment_ready = len(code)
     # Verify a deliberately inherited descriptor (fixed slot 3 not assumed):
@@ -120,6 +124,11 @@ def image():
         labels[label] = len(code)
         mov("b8", 60)
         mov("bf", 20+i)
+        emit("0f05")
+    for number in ENV_DETAILS:
+        labels["env"+str(number)] = len(code)
+        mov("b8", 60)
+        mov("bf", number)
         emit("0f05")
     data["message"] = EXPECTED
     for label, value in data.items():
@@ -175,6 +184,8 @@ def probe():
                 report["returncode"]=result.returncode
                 if not report["checks"]["active_checks_passed"]:
                     report["failed_stage"]=FAILURES.get(result.returncode,"unclassified")
+                    if result.returncode in ENV_DETAILS:
+                        report["environment_detail"]=ENV_DETAILS[result.returncode]
                 verify(fd)
                 report["checks"]["runtime_unchanged"]=anchor.revalidate(str(root),fd,baseline)
         report.update(active_runtime="observed_success" if all(report["checks"].values()) else "failed",

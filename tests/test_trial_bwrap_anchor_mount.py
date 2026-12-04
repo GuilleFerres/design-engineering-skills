@@ -90,3 +90,36 @@ class AnchoredMountTests(unittest.TestCase):
             report = probe.probe()
         self.assertEqual(report["reason"], "anchored_mount_error")
         self.assertNotIn("/private/path", repr(report))
+
+    def test_bootstrap_closes_inherited_descriptor_before_exec(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                payload = (
+                    "import os, sys\n"
+                    "try:\n"
+                    "    os.fstat(int(sys.argv[1]))\n"
+                    "except OSError:\n"
+                    "    print('CLOSED')\n"
+                    "else:\n"
+                    "    raise SystemExit(1)\n"
+                )
+                result = subprocess.run(
+                    ["/usr/bin/python3", "-I", "-B", "-c", probe.BOOTSTRAP,
+                     payload, str(fd)], pass_fds=(fd,), close_fds=True,
+                    capture_output=True, timeout=5, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"CLOSED\n")
+                self.assertEqual(result.stderr, b"")
+                os.fstat(fd)  # Parent retains its own descriptor.
+            finally:
+                os.close(fd)
+
+    def test_command_bootstrap_precedes_payload(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = Path(directory) / "atlas"
+            probe.private_fixture(path, b"synthetic")
+            with probe.anchor.anchor(str(path)) as (fd, _):
+                args = probe.command(fd)
+                self.assertEqual(args[args.index("-c")+1:args.index("-c")+3],
+                                 [probe.BOOTSTRAP, probe.PAYLOAD])

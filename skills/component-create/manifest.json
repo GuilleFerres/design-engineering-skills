@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "name": "component-create",
+  "resources": [
+    {
+      "source": "references/design-system/component-contracts.md",
+      "destination": "references/component-contracts.md"
+    },
+    {
+      "source": "references/design-system/design-tokens.md",
+      "destination": "references/design-tokens.md"
+    },
+    {
+      "source": "references/design-system/themes-and-modes.md",
+      "destination": "references/themes-and-modes.md"
+    },
+    {
+      "source": "references/design-system/governance.md",
+      "destination": "references/governance.md"
+    },
+    {
+      "source": "references/figma/mcp-capabilities.md",
+      "destination": "references/mcp-capabilities.md"
+    },
+    {
+      "source": "references/figma/code-connect.md",
+      "destination": "references/code-connect.md"
+    },
+    {
+      "source": "references/figma/components-and-variants.md",
+      "destination": "references/components-and-variants.md"
+    },
+    {
+      "source": "references/figma/variables-and-styles.md",
+      "destination": "references/variables-and-styles.md"
+    },
+    {
+      "source": "references/figma/auto-layout.md",
+      "destination": "references/auto-layout.md"
+    },
+    {
+      "source": "references/testing/interaction-testing.md",
+      "destination": "references/interaction-testing.md"
+    },
+    {
+      "source": "references/testing/accessibility-testing.md",
+      "destination": "references/accessibility-testing.md"
+    },
+    {
+      "source": "references/testing/responsive-testing.md",
+      "destination": "references/responsive-testing.md"
+    },
+    {
+      "source": "references/testing/browser-testing.md",
+      "destination": "references/browser-testing.md"
+    },
+    {
+      "source": "references/testing/deterministic-data.md",
+      "destination": "references/deterministic-data.md"
+    },
+    {
+      "source": "references/testing/storybook-stories.md",
+      "destination": "references/storybook-stories.md"
+    },
+    {
+      "source": "references/core/operating-rules.md",
+      "destination": "references/operating-rules.md"
+    },
+    {
+      "source": "references/core/context-discovery.md",
+      "destination": "references/context-discovery.md"
+    },
+    {
+      "source": "references/core/evidence-protocol.md",
+      "destination": "references/evidence-protocol.md"
+    },
+    {
+      "source": "references/core/skill-routing.md",
+      "destination": "references/skill-routing.md"
+    }
+  ]
+}

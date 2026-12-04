@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "name": "enterprise-ui",
+  "resources": [
+    {
+      "source": "references/patterns/screen-context.md",
+      "destination": "references/screen-context.md"
+    },
+    {
+      "source": "references/patterns/data-tables.md",
+      "destination": "references/data-tables.md"
+    },
+    {
+      "source": "references/patterns/filters-and-search.md",
+      "destination": "references/filters-and-search.md"
+    },
+    {
+      "source": "references/patterns/bulk-actions.md",
+      "destination": "references/bulk-actions.md"
+    },
+    {
+      "source": "references/patterns/dashboards.md",
+      "destination": "references/dashboards.md"
+    },
+    {
+      "source": "references/patterns/complex-forms.md",
+      "destination": "references/complex-forms.md"
+    },
+    {
+      "source": "references/patterns/permissions.md",
+      "destination": "references/permissions.md"
+    },
+    {
+      "source": "references/patterns/async-states.md",
+      "destination": "references/async-states.md"
+    },
+    {
+      "source": "references/design-system/component-contracts.md",
+      "destination": "references/component-contracts.md"
+    },
+    {
+      "source": "references/testing/interaction-testing.md",
+      "destination": "references/interaction-testing.md"
+    },
+    {
+      "source": "references/testing/responsive-testing.md",
+      "destination": "references/responsive-testing.md"
+    },
+    {
+      "source": "references/core/context-discovery.md",
+      "destination": "references/context-discovery.md"
+    },
+    {
+      "source": "references/core/evidence-protocol.md",
+      "destination": "references/evidence-protocol.md"
+    },
+    {
+      "source": "references/core/operating-rules.md",
+      "destination": "references/operating-rules.md"
+    },
+    {
+      "source": "references/core/skill-routing.md",
+      "destination": "references/skill-routing.md"
+    }
+  ]
+}

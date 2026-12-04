@@ -52,3 +52,7 @@ Pruebas unitarias: validación de configuración, rutas, lista de entorno, const
 5. B02: mediación de escritura, únicamente tras frontera acreditada y aprobación específica.
 
 B16: respaldo físico independiente sigue pendiente y bloquea nuevos ensayos reales. Se permite diseño y pruebas sintéticas offline sin Claude. B09 conserva 14/45 PASS formales y 31 pendientes. No ampliar permisos ni tocar main.
+
+## B01.1 — contrato candidato (4 diciembre 2026)
+
+Implementado en `scripts/trial_isolation.py` con configuración inmutable, validación léxica de rutas POSIX y solapamientos, límites de recursos, entorno fijo sin herencia, digest determinista y reporte de las 15 capacidades. El reporte nunca autoriza ejecución ni acredita frontera, incluso si el llamador proporciona estados verified. No es comprobación de rutas reales, symlinks, permisos, montajes o identidad del host. Los directorios protegidos declarados deben completarse y verificarse por el supervisor futuro. No existe backend ejecutable ni integración con runner; no se construyen todavía argumentos del lanzador. `tests/test_trial_isolation.py` añade 14 métodos de prueba unitarios candidatos. Ejecución local y regresión completa pendientes de confirmación. Sin Claude, cambios de permisos o nuevos ensayos. B01.2 sigue pendiente.

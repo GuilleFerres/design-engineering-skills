@@ -1,4 +1,5 @@
 """B01.3d: disposable synthetic evidence integration; no real trial storage."""
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -15,6 +16,14 @@ import trial_bwrap_probe as startup
 def put(trial, name, data):
     with storage.private_open(trial / "evidence" / name) as out:
         out.write(data if type(data) is bytes else skills.json_bytes(data))
+
+
+@contextmanager
+def streams(trial):
+    """Evidence files for write-through capture; fsync on close."""
+    with ExitStack() as stack:
+        yield {stream: stack.enter_context(storage.private_open(
+            trial / "evidence" / f"synthetic-{stream}.bin")) for stream in ("stdout", "stderr")}
 
 
 def run_case(root, backup, mode, host_ns):
@@ -37,12 +46,11 @@ def run_case(root, backup, mode, host_ns):
             checks["active_writer_blocks_seal"] = False
         if not checks["active_writer_blocks_seal"]:
             return checks
-        result = life.capture(mode, host_ns)
+        with streams(trial) as sink:
+            result = life.capture(mode, host_ns, sink=sink)
         assessment = life.assess(mode, result)
         checks["lifecycle_passed"] = all(assessment.values())
-        # Store raw bounded prefixes, not a purported provider JSONL trace.
-        put(trial, "synthetic-stdout.bin", result["stdout"])
-        put(trial, "synthetic-stderr.bin", result["stderr"])
+        # Raw bounded prefixes were streamed during capture; not a provider JSONL trace.
         put(trial, "synthetic-observation.json", {
             "schema_version": 1, "scenario": mode, "synthetic": True,
             "execution_allowed": False, "boundary_verified": False,

@@ -8,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import trial_bwrap_supervisor_crash as crash
 
 CHECKS = ("crash_point_reached", "supervisor_killed", "sandbox_terminated", "single_trial",
-          "lock_released", "storage_consistent", "no_false_completion", "recovery_verified")
+          "lock_released", "partial_unsealed_after_crash", "partial_output_preserved",
+          "storage_consistent", "no_false_completion", "recovery_verified")
 
 
 def bwrap_ready():
@@ -60,6 +61,17 @@ class RealCrashTests(unittest.TestCase):
                 old, '"--cap-drop", "ALL", "--as-pid-1", "--info-fd"')):
             report = crash.probe()
         self.assertFalse(report["checks"]["sandbox_terminated"])
+        self.assertEqual(report["supervisor_crash"], "failed")
+        self.assertEqual(survivors(), [])
+
+    def test_in_memory_capture_loses_partial_output(self):
+        # Negative control: without the write-through sink the marker is lost.
+        old = "ResourcePolicy(30, 4096), sink)"
+        self.assertIn(old, crash.SUPERVISOR)
+        with patch.object(crash, "SUPERVISOR", crash.SUPERVISOR.replace(old, "ResourcePolicy(30, 4096))")):
+            report = crash.probe()
+        self.assertTrue(report["checks"]["sandbox_terminated"])
+        self.assertFalse(report["checks"]["partial_output_preserved"])
         self.assertEqual(report["supervisor_crash"], "failed")
         self.assertEqual(survivors(), [])
 

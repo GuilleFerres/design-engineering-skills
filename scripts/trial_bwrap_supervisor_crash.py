@@ -35,6 +35,7 @@ os.execv("/usr/bin/sleep", ["sleep", "61"])
 SUPERVISOR = r'''
 import sys
 sys.path.insert(0, sys.argv[1])
+import trial_bwrap_evidence as evidence
 import trial_bwrap_lifecycle as life
 import trial_bwrap_probe as startup
 import trial_storage as storage
@@ -43,9 +44,10 @@ payload, root = sys.argv[2:4]
 trial = storage.allocate(root)
 with storage.locked(trial):
     storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I11")
-    life._capture_fixed(lambda fd: startup.probe_command()[:-3] + [
-        "--cap-drop", "ALL", "--info-fd", str(fd), "--",
-        "/usr/bin/python3", "-I", "-B", "-c", payload], ResourcePolicy(30, 4096))
+    with evidence.streams(trial) as sink:
+        life._capture_fixed(lambda fd: startup.probe_command()[:-3] + [
+            "--cap-drop", "ALL", "--info-fd", str(fd), "--",
+            "/usr/bin/python3", "-I", "-B", "-c", payload], ResourcePolicy(30, 4096), sink)
     raise SystemExit("capture returned before the supervisor was killed")
 '''
 
@@ -147,17 +149,21 @@ def run(root, backup):
         return checks, {}
     trial = trials[0]
     checks["lock_released"] = lock_free(trial, storage)
-    report = storage.inspect(trial)
+    before = storage.inspect(trial)
+    # Streamed bytes exist but no checkpoint covers them yet.
+    checks["partial_unsealed_after_crash"] = (before["integrity"] == "unsealed"
+                                              and before["checkpoint"] == "allocated")
+    checks["partial_output_preserved"] = (
+        (trial / "evidence/synthetic-stdout.bin").read_bytes() == MARKER
+        and (trial / "evidence/synthetic-stderr.bin").read_bytes() == b"")
+    report = storage.seal(trial)
     checks["storage_consistent"] = report["integrity"] == "verified"
-    checks["no_false_completion"] = (report["checkpoint"] == "allocated"
+    checks["no_false_completion"] = (report["checkpoint"] == "recovered_partial"
                                      and report["execution_status"] is None)
     recovered = storage.recover(trial, backup)
     checks["recovery_verified"] = (recovered["integrity"] == "verified"
                                    and recovered["files"] == report["files"])
-    stored = b"".join(path.read_bytes() for path in sorted((trial / "evidence").rglob("*"))
-                      if path.is_file())
-    observed = {"checkpoint": report["checkpoint"], "evidence_files": sorted(report["files"]),
-                "partial_output_preserved": MARKER in stored}
+    observed = {"checkpoint": report["checkpoint"], "evidence_files": sorted(report["files"])}
     return checks, observed
 
 

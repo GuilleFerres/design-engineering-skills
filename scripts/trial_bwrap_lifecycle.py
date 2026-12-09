@@ -126,13 +126,33 @@ def cancel_pid1(fd):
     signal.pidfd_send_signal(fd, signal.SIGKILL)
 
 
-def capture(mode, host_ns, policy=None):
-    return _capture_fixed(lambda fd: probe_command(mode, host_ns, fd), policy)
+def capture(mode, host_ns, policy=None, sink=None):
+    return _capture_fixed(lambda fd: probe_command(mode, host_ns, fd), policy, sink)
 
 
-def _capture_fixed(command_factory, policy=None):
+def _stream_retained(budget, sink, name, before):
+    """Write-through of exactly the bytes the budget just retained (I11).
+
+    flush() hands them to the kernel, so they survive a supervisor crash;
+    durability against an OS crash is the caller's fsync at close.
+    """
+    if sink is None or budget.reason == "evidence_write_failed":
+        return
+    data = bytes(budget.buffers[name][before:])
+    if not data:
+        return
+    try:
+        sink[name].write(data)
+        sink[name].flush()
+    except OSError:
+        budget.stop("evidence_write_failed")
+
+
+def _capture_fixed(command_factory, policy=None, sink=None):
     """Internal trusted probe adapter; not an agent execution API."""
     policy = policy if policy is not None else ResourcePolicy(TIMEOUT, LIMIT)
+    if sink is not None and set(sink) != {"stdout", "stderr"}:
+        raise ValueError("Sink requires stdout and stderr")
     budget = CaptureBudget(policy)
     killed = False
     start = time.monotonic()
@@ -191,7 +211,9 @@ def _capture_fixed(command_factory, policy=None):
                             budget.finish_stream(name)
                             selector.unregister(key.fileobj)
                             continue
+                        before = len(budget.buffers[name])
                         budget.feed(name, chunk)
+                        _stream_retained(budget, sink, name, before)
                 except KeyboardInterrupt:
                     budget.stop("interrupted")
     finally:

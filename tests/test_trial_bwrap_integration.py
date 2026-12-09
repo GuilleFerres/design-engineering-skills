@@ -11,6 +11,19 @@ import trial_storage as storage
 from trial_bwrap_supervisor import ResourcePolicy
 
 
+def streaming(result):
+    """Mock capture that emulates write-through of retained bytes."""
+    def capture(*args, sink=None, **kwargs):
+        if sink is None and len(args) >= 3:
+            sink = args[2]
+        if sink is not None:
+            for stream in ("stdout", "stderr"):
+                sink[stream].write(result[stream])
+                sink[stream].flush()
+        return result
+    return capture
+
+
 class IntegrationTests(unittest.TestCase):
     def result(self):
         raw = json.dumps({"type": "system", "subtype": "synthetic_checks",
@@ -68,7 +81,7 @@ class IntegrationTests(unittest.TestCase):
             base = Path(directory)
             runtime = base / "runtime"
             runtime.mkdir()
-            with patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)), patch.object(integration.life, "_capture_fixed", return_value=self.result()):
+            with patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)), patch.object(integration.life, "_capture_fixed", side_effect=streaming(self.result())):
                 checks = integration.run(base)
             self.assertEqual(set(checks), integration.EXPECTED)
             self.assertTrue(all(checks.values()))
@@ -80,7 +93,7 @@ class IntegrationTests(unittest.TestCase):
             runtime.mkdir()
             result = self.result()
             result["pid1_exit_observed"] = False
-            with patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)), patch.object(integration.life, "_capture_fixed", return_value=result):
+            with patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)), patch.object(integration.life, "_capture_fixed", side_effect=streaming(result)):
                 checks = integration.run(base)
             self.assertFalse(checks["namespace_exit_observed"])
             trial = next((base / "store").iterdir())

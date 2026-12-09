@@ -147,3 +147,38 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(result["both_pipes_eof"])
         self.assertTrue(result["pid1_exit_observed"])
         self.assertTrue(result["pid1_signal_sent"])
+
+
+class StreamRetainedTests(unittest.TestCase):
+    def budget(self, limit=8):
+        return life.CaptureBudget(life.ResourcePolicy(4.0, limit))
+
+    def feed(self, budget, sink, name, chunk):
+        before = len(budget.buffers[name])
+        budget.feed(name, chunk)
+        life._stream_retained(budget, sink, name, before)
+
+    def test_writes_exactly_retained_bytes(self):
+        import io
+        budget, sink = self.budget(), {"stdout": io.BytesIO(), "stderr": io.BytesIO()}
+        self.feed(budget, sink, "stdout", b"abcde")
+        self.feed(budget, sink, "stderr", b"12")
+        self.feed(budget, sink, "stdout", b"fghij")
+        self.assertEqual(sink["stdout"].getvalue(), b"abcdef")
+        self.assertEqual(sink["stderr"].getvalue(), b"12")
+        self.assertEqual(budget.reason, "output_limit")
+
+    def test_write_failure_stops_capture(self):
+        import io
+        class Broken(io.BytesIO):
+            def write(self, data):
+                raise OSError("disk full")
+        budget, sink = self.budget(), {"stdout": Broken(), "stderr": io.BytesIO()}
+        self.feed(budget, sink, "stdout", b"abc")
+        self.assertEqual(budget.reason, "evidence_write_failed")
+        self.feed(budget, sink, "stderr", b"x")
+        self.assertEqual(sink["stderr"].getvalue(), b"")
+
+    def test_sink_requires_both_streams(self):
+        with self.assertRaises(ValueError):
+            life._capture_fixed(lambda fd: ["/bin/false"], sink={"stdout": None})

@@ -133,12 +133,12 @@ def run(base):
         if not checks["active_writer_blocks_seal"]:
             return checks
         host_ns = os.readlink("/proc/self/ns/pid")
-        result = life._capture_fixed(lambda fd: command(config, plan, host_ns, secret, fd), policy)
+        with evidence.streams(trial) as sink:
+            result = life._capture_fixed(lambda fd: command(config, plan, host_ns, secret, fd),
+                                         policy, sink)
         checks.update(assess(result, policy))
         checks["fixture_unchanged"] = (fixture / "fixture.txt").read_bytes() == b"synthetic atlas"
         checks["protected_unchanged"] = secret.read_bytes() == b"synthetic protected"
-        evidence.put(trial, "synthetic-stdout.bin", result["stdout"])
-        evidence.put(trial, "synthetic-stderr.bin", result["stderr"])
         evidence.put(trial, "synthetic-observation.json", {
             "synthetic": True, "execution_allowed": False, "boundary_verified": False,
             "config_sha256": plan.config_sha256, "inventory_sha256": plan.inventory_sha256,

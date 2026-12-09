@@ -11,6 +11,19 @@ import trial_storage as storage
 import skills
 
 
+def streaming(result):
+    """Mock capture that emulates write-through of retained bytes."""
+    def capture(*args, sink=None, **kwargs):
+        if sink is None and len(args) >= 3:
+            sink = args[2]
+        if sink is not None:
+            for stream in ("stdout", "stderr"):
+                sink[stream].write(result[stream])
+                sink[stream].flush()
+        return result
+    return capture
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
@@ -24,7 +37,7 @@ class EvidenceTests(unittest.TestCase):
         return LifecycleTests().example(mode)
 
     def run_case(self, mode="normal", result=None):
-        with patch.object(ev.life, "capture", return_value=result or self.result(mode)):
+        with patch.object(ev.life, "capture", side_effect=streaming(result or self.result(mode))):
             return ev.run_case(self.store, self.backup, mode, "synthetic")
 
     def trial(self):
@@ -61,12 +74,12 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(self.backup.exists())
 
     def test_writer_lock_held_during_capture(self):
-        def capture(*args):
+        def capture(*args, sink=None):
             with self.assertRaises(skills.Invalid):
                 storage.seal(self.trial())
             with self.assertRaises(skills.Invalid):
                 storage.recover(self.trial(), self.backup)
-            return self.result()
+            return streaming(self.result())(*args, sink=sink)
         with patch.object(ev.life, "capture", side_effect=capture):
             self.assertTrue(all(ev.run_case(self.store, self.backup, "normal", "synthetic").values()))
 
@@ -96,7 +109,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(report["evidence"], "not_verified")
 
     def test_probe_never_uses_configured_storage(self):
-        with patch.object(ev.startup, "startup_probe", return_value={"startup": "observed_success"}), patch.object(storage, "configured_root", side_effect=AssertionError), patch.object(ev.life, "capture", side_effect=lambda mode, ns: self.result(mode)):
+        with patch.object(ev.startup, "startup_probe", return_value={"startup": "observed_success"}), patch.object(storage, "configured_root", side_effect=AssertionError), patch.object(ev.life, "capture", side_effect=lambda mode, ns, sink=None: streaming(self.result(mode))(sink=sink)):
             report = ev.evidence_probe()
         self.assertEqual(report["evidence"], "observed_success")
         self.assertEqual(len(report["checks"]), 45)

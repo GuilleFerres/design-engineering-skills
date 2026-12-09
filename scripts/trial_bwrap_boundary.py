@@ -23,7 +23,14 @@ import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
 
 NAMESPACES = ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")
-ALLOWED_MOUNTS = ("/", "/usr", "/lib", "/lib64", "/proc", "/dev", "/tmp", "/atlas")
+# Closed mount policy (I14 review): fixed host binds checked by origin, and
+# sandbox-private mounts whose device belongs to no host mount. Never
+# derived from the launcher arguments under test.
+HOST_BINDS = ("/usr", "/lib", "/lib64", "/dev/null", "/dev/zero", "/dev/full",
+              "/dev/random", "/dev/urandom", "/dev/tty")
+READ_ONLY_BINDS = ("/usr", "/lib", "/lib64")
+PRIVATE_POINTS = ("/", "/proc", "/dev", "/dev/pts", "/tmp", "/atlas")
+PRIVATE_TYPES = ("tmpfs", "proc", "devpts")
 MAIN_MARKER = "MAIN_WORKLOAD_DONE"
 
 PAYLOAD = r'''
@@ -34,7 +41,7 @@ def mounts():
     for line in open("/proc/self/mountinfo"):
         fields = line.split()
         sep = fields.index("-")
-        found.append([fields[4], fields[5], fields[sep+1]])
+        found.append([fields[4], fields[5], fields[sep+1], fields[2], fields[3]])
     return sorted(found)
 status = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
 try:
@@ -87,6 +94,62 @@ def build_boundary(directories, sealed):
                           + sealed_copy.mount_args(directories, sealed)))
 
 
+def unescape(field):
+    """mountinfo escapes space, tab, newline and backslash as octal."""
+    return field.encode().decode("unicode_escape") if "\\" in field else field
+
+
+def host_mounts():
+    mounts = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        mounts.append((unescape(fields[4]), fields[2], unescape(fields[3])))
+    return mounts
+
+
+def host_origin(path, mounts):
+    """(device, root within that filesystem) of a host path, symlinks resolved."""
+    real = os.path.realpath(path)
+    point, device, root = max((m for m in mounts if real == m[0] or real.startswith(m[0].rstrip("/") + "/")),
+                              key=lambda m: len(m[0]))
+    rel = os.path.relpath(real, point)
+    return device, root if rel == "." else os.path.normpath(os.path.join(root, rel))
+
+
+def build_policy(sealed_paths, target="/atlas"):
+    mounts = host_mounts()
+    return {"host": {point: host_origin(point, mounts) for point in HOST_BINDS},
+            "private": frozenset(PRIVATE_POINTS) | {f"{target}/{path}" for path in sealed_paths},
+            "sealed": frozenset(f"{target}/{path}" for path in sealed_paths),
+            "host_devices": frozenset(device for _, device, _ in mounts)}
+
+
+def mount_allowed(entry, policy):
+    point, options, fstype, device, root = entry
+    if point in policy["host"]:
+        return ((device, root) == policy["host"][point]
+                and (point not in READ_ONLY_BINDS or "ro" in options.split(",")))
+    if point in policy["private"]:
+        if device in policy["host_devices"] or fstype not in PRIVATE_TYPES:
+            return False
+        if point in policy["sealed"]:
+            return fstype == "tmpfs" and root.startswith("/bindfile") and "ro" in options.split(",")
+        return True
+    return False
+
+
+def comparable(fingerprint, policy):
+    """Drop only per-run identities: anonymous devices of private mounts and
+    Bubblewrap's temporary bind file names. Host bind origins stay exact."""
+    mounts = []
+    for point, options, fstype, device, root in fingerprint["mounts"]:
+        if point not in policy["host"]:
+            device = "private"
+            root = "/bindfile" if root.startswith("/bindfile") else root
+        mounts.append([point, options, fstype, device, root])
+    return {**fingerprint, "mounts": sorted(mounts)}
+
+
 def host_namespaces():
     return {name: os.readlink(f"/proc/self/ns/{name}") for name in NAMESPACES}
 
@@ -109,7 +172,7 @@ def execute(boundary, mode, pass_fds):
     return report["fingerprint"]
 
 
-def assess(fingerprint):
+def assess(fingerprint, policy):
     """Independent capability checks; never derived from the launcher args."""
     zero = "0" * 16
     return {
@@ -119,29 +182,28 @@ def assess(fingerprint):
         "nested_userns_denied": fingerprint["nested_userns"].startswith("denied:"),
         "all_namespaces_private": all(fingerprint["namespaces_differ"].values())
                                   and set(fingerprint["namespaces_differ"]) == set(NAMESPACES),
-        "mounts_allowed": all(any(point == allowed or point.startswith(allowed.rstrip("/") + "/")
-                                  for allowed in ALLOWED_MOUNTS if allowed != "/") or point == "/"
-                              for point, _, _ in fingerprint["mounts"]),
+        "mounts_allowed": all(mount_allowed(entry, policy) for entry in fingerprint["mounts"]),
         "empty_environment": fingerprint["env"] == [],
         "standard_descriptors_only": [fd for fd in fingerprint["fds"] if fd > 2] in ([], [3]),
         "no_host_home": "home" not in fingerprint["root"] and "run" not in fingerprint["root"],
     }
 
 
-def preflight(boundary, pass_fds):
+def preflight(boundary, pass_fds, policy):
     fingerprint = execute(boundary, "preflight", pass_fds)
-    return {"digest": boundary.digest(), "fingerprint": fingerprint, "assessment": assess(fingerprint)}
+    return {"digest": boundary.digest(), "fingerprint": fingerprint,
+            "assessment": assess(fingerprint, policy)}
 
 
-def launch_main(boundary, record, pass_fds):
+def launch_main(boundary, record, pass_fds, policy):
     """Refuse before launching unless the preflight covered this exact boundary."""
     if boundary.digest() != record["digest"]:
         raise ValueError("Boundary changed after preflight")
     if not all(record["assessment"].values()):
         raise ValueError("Preflight did not verify the boundary")
     fingerprint = execute(boundary, "main", pass_fds)
-    return {"fingerprint": fingerprint, "assessment": assess(fingerprint),
-            "matches_preflight": fingerprint == record["fingerprint"]}
+    return {"fingerprint": fingerprint, "assessment": assess(fingerprint, policy),
+            "matches_preflight": comparable(fingerprint, policy) == comparable(record["fingerprint"], policy)}
 
 
 def run(base):
@@ -152,15 +214,20 @@ def run(base):
         with sealed_copy.staged(fd, baseline) as (directories, sealed):
             fds = tuple(sealed.values())
             boundary = build_boundary(directories, sealed)
-            record = preflight(boundary, fds)
+            policy = build_policy(sealed)
+            record = preflight(boundary, fds, policy)
             checks["preflight_verified"] = all(record["assessment"].values())
-            main = launch_main(boundary, record, fds)
+            main = launch_main(boundary, record, fds, policy)
             checks["main_verified"] = all(main["assessment"].values())
             checks["same_boundary_digest"] = build_boundary(directories, sealed).digest() == record["digest"]
             checks["fingerprints_identical"] = main["matches_preflight"]
             changed = Boundary(boundary.args + ("--share-net",))
+            # Review finding: a host bind below an allowed private point
+            # used to pass. Measured directly, bypassing the digest guard.
+            leak = execute(Boundary(boundary.args + ("--ro-bind", "/etc", "/tmp/leak")), "preflight", fds)
+            checks["host_bind_under_private_point_rejected"] = not assess(leak, policy)["mounts_allowed"]
             try:
-                launch_main(changed, record, fds)
+                launch_main(changed, record, fds, policy)
             except ValueError:
                 checks["changed_boundary_refused"] = True
             else:
@@ -179,7 +246,8 @@ def probe():
         with tempfile.TemporaryDirectory(prefix="des-boundary-", dir="/tmp") as directory:
             report["checks"], report["observed"] = run(Path(directory))
         expected = {"preflight_verified", "main_verified", "same_boundary_digest",
-                    "fingerprints_identical", "changed_boundary_refused"}
+                    "fingerprints_identical", "changed_boundary_refused",
+                    "host_bind_under_private_point_rejected"}
         if set(report["checks"]) == expected and all(v is True for v in report["checks"].values()):
             report.update(preflight_boundary="observed_success", reason="synthetic_checks_only")
         else:

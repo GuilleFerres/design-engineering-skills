@@ -159,15 +159,27 @@ def staged(root_fd, baseline):
             os.close(fd)
 
 
-def command(directories, sealed, inventory):
-    args = startup.probe_command()[:-3] + ["--cap-drop", "ALL",
-                                            "--perms", "0700", "--tmpfs", TARGET]
+def mount_args(directories, sealed, target=TARGET, executables=frozenset()):
+    """Private tmpfs with sealed copies only, remounted read-only."""
+    args = ["--perms", "0700", "--tmpfs", target]
     for path in directories:
-        args += ["--perms", "0500", "--dir", f"{TARGET}/{path}"]
+        args += ["--perms", "0500", "--dir", f"{target}/{path}"]
     for path, fd in sorted(sealed.items()):
-        args += ["--perms", "0400", "--ro-bind-data", str(fd), f"{TARGET}/{path}"]
-    return args + ["--remount-ro", TARGET, "--", "/usr/bin/python3", "-I", "-B", "-c",
-                   anchored.BOOTSTRAP, PAYLOAD, json.dumps(inventory, sort_keys=True)]
+        # A --ro-bind-data file is a bind of a deleted file: readable but
+        # execve fails with ENOENT. Executables are copied with --file into
+        # the tmpfs instead; --remount-ro below makes them immutable too.
+        if path in executables:
+            args += ["--perms", "0500", "--file", str(fd), f"{target}/{path}"]
+        else:
+            args += ["--perms", "0400", "--ro-bind-data", str(fd), f"{target}/{path}"]
+    return args + ["--remount-ro", target]
+
+
+def command(directories, sealed, inventory):
+    return (startup.probe_command()[:-3] + ["--cap-drop", "ALL"]
+            + mount_args(directories, sealed)
+            + ["--", "/usr/bin/python3", "-I", "-B", "-c",
+               anchored.BOOTSTRAP, PAYLOAD, json.dumps(inventory, sort_keys=True)])
 
 
 def decode(result):

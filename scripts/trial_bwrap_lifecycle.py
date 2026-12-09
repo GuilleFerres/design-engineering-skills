@@ -20,11 +20,12 @@ SCENARIOS = ("normal", "orphan", "timeout", "stdout_limit", "stderr_limit")
 PAYLOAD = r'''
 import os, sys, time
 mode, host_ns = sys.argv[1:]
-if os.getpid() != 1 or os.readlink("/proc/self/ns/pid") == host_ns:
+# Bubblewrap init is PID 1 (dies with the supervisor); the workload is its child.
+if os.getpid() == 1 or os.getppid() != 1 or os.readlink("/proc/self/ns/pid") == host_ns:
     raise RuntimeError("PID namespace required")
 if os.read(0, 1) != b"G":
     raise RuntimeError("supervisor authorization missing")
-os.write(1, b"PID1_READY\n")
+os.write(1, b"WORKLOAD_READY\n")
 if mode == "normal":
     os.write(1, b"NORMAL_DONE\n")
     sys.exit(0)
@@ -76,7 +77,8 @@ def probe_command(mode, host_ns, info_fd):
     if mode not in SCENARIOS:
         raise ValueError("Unknown synthetic scenario")
     return startup.probe_command()[:-3] + [
-        "--cap-drop", "ALL", "--as-pid-1", "--info-fd", str(info_fd), "--",
+        # No --as-pid-1: an exec'd PID 1 survives supervisor death (I11).
+        "--cap-drop", "ALL", "--info-fd", str(info_fd), "--",
         "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD, mode, host_ns]
 
 
@@ -223,7 +225,7 @@ def _capture_fixed(command_factory, policy=None):
 
 def assess(mode, result):
     stdout = result["stdout"]
-    markers = {b"PID1_READY"}
+    markers = {b"WORKLOAD_READY"}
     if mode == "normal":
         markers.add(b"NORMAL_DONE")
     else:

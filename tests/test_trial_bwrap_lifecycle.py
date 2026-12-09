@@ -13,7 +13,7 @@ import trial_bwrap_lifecycle as life
 
 class LifecycleTests(unittest.TestCase):
     def example(self, mode):
-        out = b"PID1_READY\n"
+        out = b"WORKLOAD_READY\n"
         if mode == "normal":
             out += b"NORMAL_DONE\n"
         else:
@@ -34,7 +34,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_fixed_command(self):
         argv = life.probe_command("timeout", "pid:synthetic", 9)
-        self.assertIn("--as-pid-1", argv)
+        self.assertNotIn("--as-pid-1", argv)
         self.assertIn("--die-with-parent", argv)
         self.assertIn("--unshare-all", argv)
         self.assertNotIn("--share-net", argv)

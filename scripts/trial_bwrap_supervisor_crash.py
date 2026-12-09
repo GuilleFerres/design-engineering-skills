@@ -1,0 +1,192 @@
+"""B01.4 I11: abrupt supervisor death during a synthetic sandboxed capture.
+
+A disposable supervisor process allocates a B16 trial in a temporary store,
+takes the writer lock, records the "allocated" checkpoint and starts the
+fixed lifecycle capture of a payload that writes a marker, forks a
+persistent descendant and then waits. The harness pins every process with
+pidfds, kills the supervisor with SIGKILL and observes what is left:
+processes, lock, storage consistency and stored output. No agent runs.
+"""
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import trial_bwrap_probe as startup
+
+SCRIPTS = Path(__file__).resolve().parent
+MARKER = b"PARTIAL_MARKER\n"
+SETTLE = 10.0
+TERMINATION = 5.0
+
+PAYLOAD = r'''
+import os
+os.write(1, b"PARTIAL_MARKER\n")
+if os.fork() == 0:
+    os.execv("/usr/bin/sleep", ["sleep", "60"])
+os.execv("/usr/bin/sleep", ["sleep", "61"])
+'''
+
+SUPERVISOR = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import trial_bwrap_lifecycle as life
+import trial_bwrap_probe as startup
+import trial_storage as storage
+from trial_bwrap_supervisor import ResourcePolicy
+payload, root = sys.argv[2:4]
+trial = storage.allocate(root)
+with storage.locked(trial):
+    storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I11")
+    life._capture_fixed(lambda fd: startup.probe_command()[:-3] + [
+        "--cap-drop", "ALL", "--info-fd", str(fd), "--",
+        "/usr/bin/python3", "-I", "-B", "-c", payload], ResourcePolicy(30, 4096))
+    raise SystemExit("capture returned before the supervisor was killed")
+'''
+
+
+def children(pid):
+    found = []
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except FileNotFoundError:
+        return found
+    for task in tasks:
+        try:
+            text = Path(f"/proc/{pid}/task/{task}/children").read_text()
+        except FileNotFoundError:
+            continue
+        found.extend(int(value) for value in text.split())
+    return found
+
+
+def descendants(pid):
+    pending, found = [pid], []
+    while pending:
+        for child in children(pending.pop()):
+            found.append(child)
+            pending.append(child)
+    return found
+
+
+def comm(pid):
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip()
+    except FileNotFoundError:
+        return None
+
+
+def exited(fd, timeout=0.0):
+    return bool(select.select([fd], [], [], timeout)[0])
+
+
+def wait_for_sleepers(supervisor):
+    """Both sandboxed sleeps exist only after the marker was written."""
+    deadline = time.monotonic() + SETTLE
+    while time.monotonic() < deadline:
+        if supervisor.poll() is not None:
+            raise ValueError("Supervisor exited before the crash point")
+        tree = descendants(supervisor.pid)
+        if sum(1 for pid in tree if comm(pid) == "sleep") == 2:
+            return tree
+        time.sleep(0.05)
+    raise TimeoutError("Sandbox did not reach the crash point")
+
+
+def lock_free(trial, storage):
+    try:
+        with storage.locked(trial):
+            return True
+    except Exception:
+        return False
+
+
+def run(root, backup):
+    import trial_storage as storage
+    supervisor = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", SUPERVISOR, str(SCRIPTS), PAYLOAD, str(root)],
+        cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=True)
+    pidfds = []
+    try:
+        tree = wait_for_sleepers(supervisor)
+        for pid in tree:
+            try:
+                pidfds.append(os.pidfd_open(pid))
+            except ProcessLookupError:
+                raise ValueError("Sandbox process vanished before the crash") from None
+        os.kill(supervisor.pid, signal.SIGKILL)
+        supervisor.wait(timeout=TERMINATION)
+        deadline = time.monotonic() + TERMINATION
+        while time.monotonic() < deadline and not all(exited(fd) for fd in pidfds):
+            time.sleep(0.05)
+        checks = {"crash_point_reached": len(tree) >= 3,
+                  "supervisor_killed": supervisor.returncode == -signal.SIGKILL,
+                  "sandbox_terminated": all(exited(fd) for fd in pidfds)}
+    finally:
+        for fd in pidfds:
+            # Measured above; never leave a survivor behind, even on failure.
+            if not exited(fd):
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            os.close(fd)
+        if supervisor.poll() is None:
+            supervisor.kill()
+            supervisor.wait()
+        supervisor.stderr.close()
+    trials = [p for p in Path(root).iterdir() if p.name.startswith("des-trial-")]
+    checks["single_trial"] = len(trials) == 1
+    if not checks["single_trial"]:
+        return checks, {}
+    trial = trials[0]
+    checks["lock_released"] = lock_free(trial, storage)
+    report = storage.inspect(trial)
+    checks["storage_consistent"] = report["integrity"] == "verified"
+    checks["no_false_completion"] = (report["checkpoint"] == "allocated"
+                                     and report["execution_status"] is None)
+    recovered = storage.recover(trial, backup)
+    checks["recovery_verified"] = (recovered["integrity"] == "verified"
+                                   and recovered["files"] == report["files"])
+    stored = b"".join(path.read_bytes() for path in sorted((trial / "evidence").rglob("*"))
+                      if path.is_file())
+    observed = {"checkpoint": report["checkpoint"], "evidence_files": sorted(report["files"]),
+                "partial_output_preserved": MARKER in stored}
+    return checks, observed
+
+
+def probe():
+    report = {"schema_version": 1, "supervisor_crash": "not_verified",
+              "reason": "startup_required", "checks": {}, "observed": {},
+              "boundary_verified": False, "execution_allowed": False}
+    if startup.startup_probe()["startup"] != "observed_success":
+        return report
+    try:
+        with tempfile.TemporaryDirectory(prefix="des-supervisor-crash-", dir="/tmp") as directory:
+            base = Path(directory)
+            (base / "store").mkdir(mode=0o700)
+            (base / "backup").mkdir(mode=0o700)
+            report["checks"], report["observed"] = run(base / "store", base / "backup")
+        if report["checks"] and all(v is True for v in report["checks"].values()):
+            report.update(supervisor_crash="observed_success", reason="synthetic_checks_only")
+        else:
+            report.update(supervisor_crash="failed", reason="check_failed")
+    except KeyboardInterrupt:
+        report.update(supervisor_crash="failed", reason="interrupted")
+    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired):
+        report.update(supervisor_crash="failed", reason="supervisor_crash_error")
+    return report
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("No arguments accepted")
+    report = probe()
+    print(json.dumps(report, sort_keys=True))
+    sys.exit(0 if report["supervisor_crash"] == "observed_success" else 1)

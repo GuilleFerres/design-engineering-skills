@@ -19,7 +19,8 @@ PAYLOAD = r'''
 import errno, json, os, sys, time
 from pathlib import Path
 host_ns, protected = sys.argv[1:]
-if os.getpid() != 1 or os.readlink("/proc/self/ns/pid") == host_ns:
+# Bubblewrap init is PID 1 (dies with the supervisor); the workload is its child.
+if os.getpid() == 1 or os.getppid() != 1 or os.readlink("/proc/self/ns/pid") == host_ns:
     raise RuntimeError("PID namespace required")
 if os.read(0, 1) != b"G":
     raise RuntimeError("Missing supervisor handshake")
@@ -71,7 +72,7 @@ def command(config, plan, host_ns, protected, fd):
     # Only internally created fixtures reach this fixed synthetic command.
     mounts.revalidate(config, plan)
     args = [startup.BWRAP, "--unshare-all", "--die-with-parent", "--new-session",
-            "--cap-drop", "ALL", "--as-pid-1", "--info-fd", str(fd), "--clearenv"]
+            "--cap-drop", "ALL", "--info-fd", str(fd), "--clearenv"]  # no --as-pid-1 (I11)
     for kind, source, dest in plan.mounts:
         args.extend(["--" + kind, source, dest] if source is not None else ["--" + kind, dest])
     return args + ["--chdir", "/", "--", "/usr/bin/python3", "-I", "-B", "-c",

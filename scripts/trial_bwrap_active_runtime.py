@@ -1,4 +1,4 @@
-"""B01.4b.3: fixed static runtime checks; no agent execution."""
+"""B01.4b.3-b.4: fixed static runtime checks; no agent execution."""
 import hashlib
 import json
 import os
@@ -16,7 +16,11 @@ from trial_bwrap_runtime import manifest
 PATHS = ("/usr", "/lib", "/lib64", "/home", "/usr/bin/python3", "/bin/sh")
 EXPECTED = b"ACTIVE_RUNTIME_OK\n"
 STAGES = ("close_range", "empty_environment", "fd3_closed",
-          *("absent:"+path for path in PATHS), "readonly_runtime", "write_marker")
+          *("absent:"+path for path in PATHS), "readonly_runtime",
+          "root_inventory", "write_marker")
+# Closed inventory of the sandbox root: Bubblewrap 0.9.0 creates only the
+# mount point of the single explicit bind (observed locally, 2026-12-09).
+ROOT_ENTRIES = (".", "..", "runtime")
 FAILURES = {20+i: stage for i, stage in enumerate(STAGES)}
 ENV_DETAILS = {41: "unexpected_variable", 42: "unexpected_pwd_value",
                43: "additional_variable", 44: "execve_returned"}
@@ -24,7 +28,8 @@ FAILURES.update(dict.fromkeys(ENV_DETAILS, "empty_environment"))
 
 
 def image():
-    # Fixed x86-64 code: close_range, check envp, fcntl, access, open, write, exit.
+    # Fixed x86-64 code: close_range, check envp, fcntl, access, open,
+    # getdents64, write, exit.
     code = bytearray()
     patches = []
     data = {}
@@ -107,6 +112,63 @@ def image():
     mov("ba", 0o600)
     emit("0f05")
     expect(-30)
+    # Enumerate "/" and accept exactly ".", ".." and one "runtime".
+    # Registers: rbx dirfd, r13 bytes read, r14 offset, r15 runtime count.
+    def jump(opcode, label):
+        emit(opcode)
+        patches.append((len(code), label))
+        code.extend(bytes(4))
+    data["root"] = b"/\0"
+    emit("4881ec00100000")  # sub rsp, 4096 (dirent buffer)
+    mov("b8", 2)            # open("/", O_RDONLY|O_DIRECTORY)
+    pointer("root")
+    mov("be", 0x10000)
+    emit("0f05")
+    emit("4885c0")          # test rax, rax
+    emit("0f88")            # js root_inventory failure
+    root_failure = "fail"+str(len(failures))
+    failures.append(root_failure)
+    patches.append((len(code), root_failure))
+    code.extend(bytes(4))
+    emit("4889c3")          # mov rbx, rax
+    def getdents():
+        mov("b8", 217)
+        emit("4889df4889e6")  # mov rdi, rbx; mov rsi, rsp
+        mov("ba", 4096)
+        emit("0f054885c0")    # syscall; test rax, rax
+    getdents()
+    jump("0f8e", root_failure)  # jle: error or empty directory
+    emit("4989c5")          # mov r13, rax
+    emit("4531f64531ff")    # xor r14d, r14d; xor r15d, r15d
+    loop = len(code)
+    emit("4e8d2434")        # lea r12, [rsp+r14]
+    emit("410fb7442410")    # movzx eax, word [r12+16] (d_reclen)
+    emit("85c0")            # test eax, eax
+    jump("0f84", root_failure)
+    emit("4901c6")          # add r14, rax
+    emit("498b4c2413")      # mov rcx, [r12+19] (d_name)
+    emit("48ba")            # mov rdx, "runtime\0"
+    code.extend(b"runtime\0")
+    emit("4839d1")          # cmp rcx, rdx
+    jump("0f84", "root_runtime")
+    emit("89ca81e2ffff000081fa2e000000")  # dx == ".\0"
+    jump("0f84", "root_next")
+    emit("89ca81e2ffffff0081fa2e2e0000")  # edx & 0xffffff == "..\0"
+    jump("0f84", "root_next")
+    jump("e9", root_failure)  # any other name
+    root_runtime = len(code)
+    emit("49ffc7")          # inc r15
+    root_next = len(code)
+    emit("4d39ee")          # cmp r14, r13
+    jump("0f82", "root_loop")
+    jump("0f85", root_failure)  # entry overran the returned bytes
+    emit("4983ff01")        # cmp r15, 1
+    jump("0f85", root_failure)
+    getdents()
+    jump("0f85", root_failure)  # more entries than one read returned
+    mov("b8", 3)            # close(rbx)
+    emit("4889df0f05")
+    emit("4881c400100000")  # add rsp, 4096
     mov("b8", 1)
     mov("bf", 1)
     emit("488d35")
@@ -117,7 +179,8 @@ def image():
     expect(len(EXPECTED))
     mov("b8", 60)
     emit("31ff0f05")
-    labels = {"environment_ready": environment_ready}
+    labels = {"environment_ready": environment_ready, "root_loop": loop,
+              "root_runtime": root_runtime, "root_next": root_next}
     if len(failures) != len(STAGES):
         raise ValueError("Unexpected stage inventory")
     for i, label in enumerate(failures):

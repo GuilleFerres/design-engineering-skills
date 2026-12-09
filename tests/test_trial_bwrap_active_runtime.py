@@ -96,3 +96,44 @@ class ActiveRuntimeTests(unittest.TestCase):
                                       capture_output=True,timeout=5,check=False)
                 self.assertEqual(active.FAILURES.get(result.returncode),"empty_environment")
                 self.assertEqual(result.stdout,b"")
+
+
+class RootInventoryTests(unittest.TestCase):
+    def setUp(self):
+        if sys.platform!="linux" or active.platform.machine()!="x86_64" or os.geteuid()==0:
+            self.skipTest("Linux x86-64 unprivileged host required")
+        if not os.access(active.minimal.startup.BWRAP,os.X_OK):
+            self.skipTest("Bubblewrap required")
+        tmp=tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)/"runtime"
+        active.prepare(self.root)
+
+    def run_with(self, extra):
+        with active.anchor.anchor(str(self.root)) as (fd,_):
+            command=active.minimal.command(fd)
+            split=command.index("--clearenv")
+            command=command[:split]+extra+command[split:]
+            return subprocess.run(command,cwd="/",env={"LANG":"C"},stdin=subprocess.DEVNULL,
+                                  capture_output=True,pass_fds=(fd,),close_fds=True,
+                                  timeout=10,check=False)
+
+    def test_closed_inventory_documented(self):
+        self.assertEqual(active.ROOT_ENTRIES,(".","..","runtime"))
+        self.assertIn("root_inventory",active.FAILURES.values())
+
+    def test_expected_root_accepted(self):
+        result=self.run_with([])
+        self.assertEqual((result.returncode,result.stdout,result.stderr),(0,active.EXPECTED,b""))
+
+    def test_additional_root_entry_rejected(self):
+        for name in ("extra","runtimex",".x","r"):
+            with self.subTest(name=name):
+                result=self.run_with(["--dir","/"+name])
+                self.assertEqual(active.FAILURES.get(result.returncode),"root_inventory")
+                self.assertEqual(result.stdout,b"")
+
+    def test_additional_mount_rejected(self):
+        result=self.run_with(["--tmpfs","/tmp"])
+        self.assertEqual(active.FAILURES.get(result.returncode),"root_inventory")
+        self.assertEqual(result.stdout,b"")

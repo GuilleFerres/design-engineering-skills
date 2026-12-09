@@ -84,8 +84,12 @@ EXPECTED = CHILD | {"host_change_after_seal_applied", "host_untouched_files_unch
 
 
 def command(directories, sealed, digests, disable_userns=True):
-    isolation = ["--unshare-user", "--disable-userns"] if disable_userns else []
-    return (startup.probe_command()[:-3] + isolation + ["--cap-drop", "ALL"]
+    # The shared launcher disables nested user namespaces; the negative
+    # control removes exactly those two flags.
+    base = startup.probe_command()[:-3]
+    if not disable_userns:
+        base = [arg for arg in base if arg not in ("--unshare-user", "--disable-userns")]
+    return (base + ["--cap-drop", "ALL"]
             + sealed_copy.mount_args(directories, sealed, TARGET, frozenset((RUNTIME,)))
             + ["--", "/usr/bin/python3", "-I", "-B", "-c", anchored.BOOTSTRAP,
                PAYLOAD, json.dumps(digests, sort_keys=True)])

@@ -71,7 +71,7 @@ EXPECTED = CHILD_CHECKS | frozenset((
 def command(config, plan, host_ns, protected, fd):
     # Only internally created fixtures reach this fixed synthetic command.
     mounts.revalidate(config, plan)
-    args = [startup.BWRAP, "--unshare-all", "--die-with-parent", "--new-session",
+    args = [startup.BWRAP, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
             "--cap-drop", "ALL", "--info-fd", str(fd), "--clearenv"]  # no --as-pid-1 (I11)
     for kind, source, dest in plan.mounts:
         args.extend(["--" + kind, source, dest] if source is not None else ["--" + kind, dest])

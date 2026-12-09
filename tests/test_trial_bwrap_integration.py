@@ -111,6 +111,7 @@ class IntegrationTests(unittest.TestCase):
                 args = integration.command(config, plan, "pid:synthetic", base/"protected/secret", 9)
             self.assertIn("--unshare-all", args)
             self.assertNotIn("--as-pid-1", args)
+            self.assertIn("--disable-userns", args)
             self.assertIn(integration.PAYLOAD, args)
             self.assertNotIn("--share-net", args)
 

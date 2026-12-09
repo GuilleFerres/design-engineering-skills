@@ -55,6 +55,14 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(args[args.index("/t/data.txt")-2:args.index("/t/data.txt")], ["--ro-bind-data", "8"])
         self.assertEqual(args[-2:], ["--remount-ro", "/t"])
 
+    def test_shared_launchers_disable_nested_user_namespaces(self):
+        import trial_bwrap_minimal_runtime as minimal
+        for name, args in (("probe", immutable.startup.probe_command()),
+                           ("minimal", minimal.command(3))):
+            with self.subTest(launcher=name):
+                self.assertIn("--unshare-user", args)
+                self.assertIn("--disable-userns", args)
+
     def test_command_disables_nested_user_namespaces(self):
         args = immutable.command([], {}, {})
         self.assertIn("--disable-userns", args)

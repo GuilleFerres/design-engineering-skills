@@ -9,7 +9,7 @@ EXPECTED = b"SANDBOX_OK\n"
 
 
 def probe_command():
-    return [BWRAP, "--unshare-all", "--die-with-parent", "--new-session",
+    return [BWRAP, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
             "--ro-bind", "/usr", "/usr",
             "--ro-bind", "/lib", "/lib",
             "--ro-bind", "/lib64", "/lib64",

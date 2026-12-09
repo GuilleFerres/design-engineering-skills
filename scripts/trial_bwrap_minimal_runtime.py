@@ -52,7 +52,7 @@ def verify(fd):
 
 
 def command(fd):
-    return [startup.BWRAP, "--unshare-all", "--die-with-parent", "--new-session",
+    return [startup.BWRAP, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
             "--cap-drop", "ALL", "--ro-bind", f"/proc/self/fd/{fd}", "/runtime",
             "--clearenv", "--chdir", "/", "--", "/runtime/bin/probe"]
 

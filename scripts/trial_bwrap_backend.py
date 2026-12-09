@@ -30,7 +30,9 @@ EXPECTED = MappingProxyType({
 })
 # Coverage hints only; no capability is promoted to verified.
 COVERAGE = MappingProxyType({
-    "startup": ("fail_closed",),
+    # A successful fixed echo is not fail-closed evidence (coverage review);
+    # I10 is exercised by trial_bwrap_fail_closed.py.
+    "startup": (),
     "filesystem": ("fixture_read", "fixture_readonly", "host_filesystem",
                    "safe_mounts", "evidence_isolation"),
     "network": ("network",),

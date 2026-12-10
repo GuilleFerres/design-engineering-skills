@@ -19,6 +19,7 @@ passive copy; it never feeds back into argv, descriptors or digest.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
+import fcntl
 import functools
 import hashlib
 import json
@@ -171,6 +172,11 @@ class NoBootstrap(_Flag):
 class NoUsernsRestriction(_Flag):
     """Without --unshare-user/--disable-userns (nested userns control, I13)."""
     name = "no_userns_restriction"
+
+
+class NoRemountRo(_Flag):
+    """Sealed fixture without the final --remount-ro (modification detector control)."""
+    name = "no_remount_ro"
 
 
 class AsPid1(_Flag):
@@ -340,7 +346,7 @@ class Relay:
 
 VARIANTS = (ShareNet, NoSeccomp, NoBootstrap, NoUsernsRestriction, AsPid1, HostBinds,
             ExtraTmpfs, SealedFileOverride, RoBindFixture, AnchoredSource, MountPlanSource,
-            MinimalRoot, BackendOverride, WritableMarker, LeakedFds, Relay)
+            MinimalRoot, BackendOverride, WritableMarker, LeakedFds, Relay, NoRemountRo)
 # MinimalRoot executes a static binary directly: nothing else may change,
 # except the filter attribution control and one extra mount point, which the
 # root inventory negative control of active_runtime needs (9b.4).
@@ -373,6 +379,8 @@ class LaunchSpec:
         fds = list(self.descriptors())
         if len(set(fds)) != len(fds):
             raise ValueError("Descriptor used twice")
+        if self.variant(NoRemountRo) is not None and self.fixture is None:
+            raise ValueError("NoRemountRo needs a sealed fixture")
         override = self.variant(SealedFileOverride)
         if override is not None and (self.fixture is None
                                      or override.path not in dict(self.fixture.sealed)):
@@ -441,6 +449,8 @@ class Boundary:
 
     def pass_fds(self):
         """Descriptors the launch must pass; rewinds the filter Bubblewrap reads."""
+        if self.spec.fixture is not None:
+            _check_sealed(self.spec.fixture)
         fds = self.spec.descriptors()
         return fds + ((seccomp.rewind(),) if self.seccomp_applied else ())
 
@@ -566,6 +576,11 @@ def _fixture_args(spec):
         fixture = spec.fixture
         args = sealed_copy.mount_args(list(fixture.directories), dict(fixture.sealed),
                                       fixture.target, fixture.executables)
+        # The sealed copy must end read-only; never trust the helper blindly.
+        if args[-2:] != ["--remount-ro", fixture.target]:
+            raise ValueError("Sealed fixture arguments must end read-only")
+        if spec.variant(NoRemountRo) is not None:
+            args = args[:-2]
         override = spec.variant(SealedFileOverride)
         if override is not None:
             # Replace exactly the "--perms MODE --ro-bind-data|--file FD DEST" group.
@@ -579,6 +594,17 @@ def _fixture_args(spec):
         if variant is not None:
             return make(variant)
     raise ValueError("No fixture source")
+
+
+def _check_sealed(fixture):
+    """Every fixture descriptor handed to a launch is a fully sealed memfd."""
+    for _, fd in fixture.sealed:
+        try:
+            seals = fcntl.fcntl(fd, fcntl.F_GET_SEALS)
+        except OSError:
+            raise ValueError("Fixture descriptor is not a sealed memfd") from None
+        if seals & sealed_copy.SEALS != sealed_copy.SEALS:
+            raise ValueError("Fixture descriptor is not fully sealed")
 
 
 def _derive(spec):

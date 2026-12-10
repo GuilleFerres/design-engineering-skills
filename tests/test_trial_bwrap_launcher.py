@@ -5,11 +5,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import trial_bwrap_launcher as launcher
 import trial_bwrap_experiments as experiments
+import trial_bwrap_sealed_copy as sealed_copy
+import trial_bwrap_seccomp as seccomp
 
 V = launcher
 
@@ -261,6 +264,7 @@ class DerivationTests(unittest.TestCase):
         bare = experimental((V.Relay(1), V.NoBootstrap())).python("print(1)")
         self.assertEqual(bare[-len(python)-3:], python + [launcher.RELAY, "1", "print(1)"])
 
+    @patch.object(launcher, "_check_sealed", lambda fixture: None)  # fake fds; sealing tested apart
     def test_pass_fds(self):
         fds = production(info_fd=9).pass_fds()
         self.assertEqual(fds[:3], (5, 6, 9))
@@ -342,6 +346,7 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual([e["profile"] for e in inner], ["experimental:no_seccomp", "production"])
         self.assertEqual(outer[0]["digest"], first.digest())
 
+    @patch.object(launcher, "_check_sealed", lambda fixture: None)  # fake fds; sealing tested apart
     def test_records_the_boundary_that_built_the_argv(self):
         # descendants passes the original descriptors with a Relay argv.
         original = production()
@@ -414,6 +419,14 @@ class SeparationTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, source)
 
+    def test_importing_the_runner_loads_no_bubblewrap_module(self):
+        # 9b.6 verifier F4: transitive, not only direct imports.
+        code = ("import sys; sys.path.insert(0, %r); import claude_trials; "
+                "print(sorted(m for m in sys.modules if 'bwrap' in m or 'launcher' in m))") % str(SCRIPTS)
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
+                             check=True, cwd=str(SCRIPTS.parent)).stdout
+        self.assertEqual(out.strip(), "[]")
+
     def test_production_module_does_not_import_experiments(self):
         self.assertNotIn("trial_bwrap_experiments", self.imports(SCRIPTS / "trial_bwrap_launcher.py"))
 
@@ -421,24 +434,77 @@ class SeparationTests(unittest.TestCase):
         self.assertEqual({cls.__name__ for cls in launcher.VARIANTS}, {
             "ShareNet", "NoSeccomp", "NoBootstrap", "NoUsernsRestriction", "AsPid1",
             "HostBinds", "ExtraTmpfs", "SealedFileOverride", "RoBindFixture", "AnchoredSource", "MountPlanSource", "MinimalRoot",
-            "BackendOverride", "WritableMarker", "LeakedFds", "Relay"})
+            "BackendOverride", "WritableMarker", "LeakedFds", "Relay", "NoRemountRo"})
 
 
 class SingleLauncherTests(unittest.TestCase):
     """9b.6: no script outside the launcher spells Bubblewrap options."""
     ALLOWED = {"trial_bwrap_launcher.py",   # the single launcher
-               "trial_bwrap_probe.py",      # startup check, outside the contract (D3)
-               "trial_bwrap_sealed_copy.py"}  # mount_args, consumed only by the launcher
+               "trial_bwrap_probe.py"}      # startup check, outside the contract (D3)
+    # Only this function of sealed_copy may spell options: the launcher consumes it.
+    ALLOWED_FUNCTIONS = {"trial_bwrap_sealed_copy.py": {"mount_args"}}
+    OPTION = (r'(["\'])--(unshare-[a-z]+|share-net|disable-userns|die-with-parent|new-session|'
+              r'(ro-|dev-)?bind(-try)?|bind-data|ro-bind-data|file|tmpfs|dir|proc|dev|mqueue|symlink|'
+              r'remount-ro|chmod|perms|size|seccomp|add-seccomp-fd|cap-(drop|add)|info-fd|json-status-fd|'
+              r'block-fd|userns-block-fd|userns2?|pidns|as-pid-1|clearenv|setenv|unsetenv|chdir|'
+              r'hostname|uid|gid|lock-file|sync-fd|exec-label|file-label|argv0|level-prefix)\1')
+
+    def scrub(self, path):
+        import ast
+        source = path.read_text(encoding="utf-8")
+        allowed = self.ALLOWED_FUNCTIONS.get(path.name, set())
+        lines = source.splitlines()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.FunctionDef) and node.name in allowed:
+                for i in range(node.lineno - 1, node.end_lineno):
+                    lines[i] = ""
+        return "\n".join(lines)
+
+    def offenders(self, scripts):
+        import re
+        option = re.compile(self.OPTION)
+        return sorted(p.name for p in scripts.glob("*.py")
+                      if p.name not in self.ALLOWED and option.search(self.scrub(p)))
 
     def test_only_the_launcher_builds_bubblewrap_options(self):
-        import re
-        option = re.compile(r'"--(unshare-[a-z]+|disable-userns|die-with-parent|new-session|ro-bind|bind|dev-bind|'
-                            r'tmpfs|seccomp|share-net|cap-drop|info-fd|as-pid-1|clearenv|file|ro-bind-data|'
-                            r'remount-ro|proc|dev|dir|perms|chdir)"')
-        scripts = Path(__file__).resolve().parents[1] / "scripts"
-        offenders = sorted(p.name for p in scripts.glob("*.py")
-                           if p.name not in self.ALLOWED and option.search(p.read_text(encoding="utf-8")))
-        self.assertEqual(offenders, [])
+        self.assertEqual(self.offenders(SCRIPTS), [])
+
+    def test_scan_catches_single_quotes_and_rare_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in (("a.py", "X = ['--share-net']"), ("b.py", 'X = ["--setenv", "A", "B"]'),
+                               ("trial_bwrap_sealed_copy.py", 'def other():\n    return ["--bind"]\n')):
+                (Path(directory) / name).write_text(text)
+            (Path(directory) / "ok.py").write_text('def mount_args():\n    pass\nX = "--help"\n')
+            self.assertEqual(self.offenders(Path(directory)), ["a.py", "b.py", "trial_bwrap_sealed_copy.py"])
+
+
+@unittest.skipUnless(seccomp.supported(), "seccomp filter unsupported here")
+class FixtureIntegrityTests(unittest.TestCase):
+    """9b.6 verifier F1/F2: production refuses fixtures it cannot trust."""
+
+    def test_patched_mount_args_without_remount_ro_is_refused(self):
+        original = sealed_copy.mount_args
+        with patch.object(sealed_copy, "mount_args", side_effect=lambda *a, **k: original(*a, **k)[:-2]):
+            with self.assertRaises(ValueError):
+                launcher.production(fixture=launcher.sealed_fixture([], {"f": 5})).args
+
+    def test_no_remount_ro_is_a_typed_experimental_variant(self):
+        fixture = launcher.sealed_fixture([], {"f": 5})
+        control = experiments.build(fixture=fixture, variants=(experiments.NoRemountRo(),),
+                                    justification="detector control for modification_denied")
+        production = launcher.production(fixture=fixture)
+        self.assertEqual(control.profile, "experimental:no_remount_ro")
+        cut = production.args.index("--remount-ro")
+        self.assertEqual(control.args, production.args[:cut] + production.args[cut+2:])
+        with self.assertRaises(ValueError):
+            experiments.build(fixture=None, variants=(experiments.NoRemountRo(),
+                              experiments.RoBindFixture("/usr")), justification="not a sealed fixture")
+
+    def test_unsealed_descriptor_is_refused_at_launch(self):
+        with tempfile.TemporaryFile() as plain:
+            boundary = launcher.production(fixture=launcher.sealed_fixture([], {"f": plain.fileno()}))
+            with self.assertRaises(ValueError):
+                boundary.pass_fds()
 
 
 if __name__ == "__main__":

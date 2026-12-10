@@ -89,16 +89,24 @@ JUSTIFICATION = ("I13 negative control: without --unshare-user/--disable-userns 
                  "workload must be able to create a nested user namespace")
 
 
-def boundary(directories, sealed, disable_userns=True):
+REMOUNT_JUSTIFICATION = ("modification detector control: without the final --remount-ro the "
+                         "workload must be able to modify the copy (9b.6 verifier F2)")
+
+
+def boundary(directories, sealed, disable_userns=True, remount_ro=True):
     """Production base with the sealed copy at /immutable and the runtime as --file.
 
-    The negative control removes exactly the nested user namespace restriction.
+    Each negative control removes exactly one protection: the nested user
+    namespace restriction, or the read-only remount of the copy.
     """
     fixture = launcher.sealed_fixture(directories, sealed, TARGET, frozenset((RUNTIME,)))
-    if disable_userns:
+    if disable_userns and remount_ro:
         return launcher.production(fixture=fixture)
-    return experiments.build(fixture=fixture, variants=(experiments.NoUsernsRestriction(),),
-                             justification=JUSTIFICATION)
+    if not disable_userns:
+        return experiments.build(fixture=fixture, variants=(experiments.NoUsernsRestriction(),),
+                                 justification=JUSTIFICATION)
+    return experiments.build(fixture=fixture, variants=(experiments.NoRemountRo(),),
+                             justification=REMOUNT_JUSTIFICATION)
 
 
 def command(boundary, digests):
@@ -130,7 +138,7 @@ def private_fixture(root):
             out.write(data)
 
 
-def run(base, disable_userns=True):
+def run(base, disable_userns=True, remount_ro=True):
     root = base / "immutable"
     private_fixture(root)
     digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in FILES.items()}
@@ -147,7 +155,7 @@ def run(base, disable_userns=True):
             (root / RUNTIME).write_bytes(b"#!/bin/sh\necho TAMPERED\n")
             checks["host_change_after_seal_applied"] = all(
                 (root / rel).read_bytes() != FILES[rel] for rel in MUTATED)
-            bounded = boundary(directories, sealed, disable_userns)
+            bounded = boundary(directories, sealed, disable_userns, remount_ro)
             argv = command(bounded, digests)
             result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
                                     capture_output=True, pass_fds=bounded.pass_fds(),

@@ -108,12 +108,9 @@ class RealImmutableTests(unittest.TestCase):
         self.assertTrue(checks["modification_denied"])
 
     def test_missing_remount_ro_detected(self):
-        original = sealed_copy.mount_args
-        def writable(*args, **kwargs):
-            return original(*args, **kwargs)[:-2]
-        with tempfile.TemporaryDirectory(dir="/tmp") as directory, \
-                patch.object(sealed_copy, "mount_args", side_effect=writable):
-            checks = immutable.run(Path(directory))
+        # Typed control (9b.6 verifier F2), no longer a patched mount_args.
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            checks = immutable.run(Path(directory), remount_ro=False)
         self.assertFalse(checks["modification_denied"])
         self.assertTrue(checks["host_untouched_files_unchanged"])
 

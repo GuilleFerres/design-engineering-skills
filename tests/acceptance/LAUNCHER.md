@@ -296,7 +296,7 @@ Hallazgo: en hijo y nieto, `private_fd_absent` sigue siendo verdadero aunque el 
 
 **9b.5 (cierre)**: controles negativos y doble causa.
 - **anchor_mount.** El control `anchored_source+no_bootstrap` (justificado y solo para tests) da `anchor_fd_absent` falso. El resto de checks sigue verdadero. Bubblewrap no cierra el descriptor anclado del que monta `/atlas`, así que la única causa del check es BOOTSTRAP. Esto corrige la nota de 9b.4 (grupo 4), que daba dos causas.
-- **Inventario.** Todos los controles negativos son perfiles experimentales tipados que se construyen con `experiments.build`. Una búsqueda en scripts y tests no encontró ninguno que manipule el argv: las apariciones restantes de opciones de Bubblewrap en los tests son aserciones de lectura.
+- **Inventario.** Todos los controles negativos son perfiles experimentales tipados que se construyen con `experiments.build`. La búsqueda de entonces solo encontró aserciones de lectura, pero se le escapó un control de immutable que alteraba `sealed_copy.mount_args` para quitar `--remount-ro`. Lo detectó el verificador de 9b.6 (F2) y ahora es la variante tipada `NoRemountRo`.
 
 | Probe | Control | Variante |
 |---|---|---|
@@ -320,7 +320,7 @@ Ninguna doble causa del riesgo 2 queda sin atribuir:
 
 Límite: en hijo y nieto de processes, `private_fd_absent` mide el `close_fds` del payload, no el aislamiento (documentado en cac9965).
 
-**9b.6 (network)**: el payload publica el errno simbólico de cada intento en `observations.errno`, con `None` si la operación tuvo éxito. El inventario de checks no cambia. Un control de test sin seccomp y sin bootstrap (`no_bootstrap+no_seccomp`), equivalente al lanzamiento anterior a 9b salvo por la fixture sellada, da los mismos checks y errno que producción.
+**9b.6 (network)**: el payload publica el errno simbólico de cada intento en `observations.errno`, con `None` si la operación tuvo éxito. El inventario de checks no cambia. Un control de test sin seccomp y sin bootstrap (`no_bootstrap+no_seccomp`), que se diferencia del lanzamiento anterior a 9b en que conserva la fixture sellada y `--cap-drop ALL`. El verificador de 9b.6 repitió la prueba con el argv exacto anterior a 9b y obtuvo los mismos errno, da los mismos checks y errno que producción.
 
 Errno observados en este equipo:
 
@@ -385,3 +385,32 @@ Comparación diferencial en este equipo. Se ejecutó cada probe con el código d
 | supervisor_signals | 16/16 | 1 | production |
 
 Los perfiles experimentales se muestran sin el prefijo `experimental:`. La primera ejecución de referencia de invalid_output falló en `line_too_large_sandbox_terminated` con el código sin cambios. Dos repeticiones posteriores con el mismo código dieron 30/30, y la tabla usa la primera de ellas. Ese fallo no se atribuye a este cambio, pero queda registrado como posible intermitencia. En el mismo equipo corría a la vez otro verificador de solo lectura.
+
+**9b.6 (verificación independiente)**: un verificador de solo lectura comparó la versión anterior al lanzador (4f8e169) con c598f17, ejecutando cada probe desde instantáneas `git archive`. Sin bloqueantes; S1, S2 y S3 superados.
+
+Resultados:
+- **Comparación de informes.** Los 22 probes que existen en ambas versiones dan los mismos checks, con los mismos valores y el mismo estado. Las únicas diferencias de informe estaban ya documentadas:
+  - el digest de boundary;
+  - `elapsed_seconds` de invalid_output;
+  - `observations.errno` en network.
+- **Ablaciones.** El verificador forzó `NoBootstrap`, `NoSeccomp` o ambos en cada Boundary.
+  - Solo cambian los checks documentados: `anchor_fd_absent` y los de inherited_fds sin bootstrap, y los `*_denied` de seccomp sin filtro.
+  - boundary falla cerrado en cuanto el perfil deja de ser de producción.
+  - minimal_runtime rechaza `NoBootstrap` desde la spec.
+  - Ningún otro check debe su valor al filtro o al bootstrap.
+- **Controles negativos.** Siguen fallando cuando deben.
+- **Costuras de test** (`make_boundary`, `bootstrap=False`, `leak_private_fd`). Solo las alcanzan los tests: el runner no importa ningún módulo de Bubblewrap.
+
+Hallazgos no bloqueantes y su tratamiento:
+
+| Hallazgo | Descripción | Corrección |
+|---|---|---|
+| F1 | Producción no comprobaba que los FD de la fixture fueran memfd sellados | `pass_fds()` exige ahora en cada lanzamiento los sellos de `sealed_copy.SEALS`, y rechaza un fichero normal |
+| F2 | Un test alteraba `mount_args` y el lanzamiento seguía diciendo `production` | `_derive` exige que los argumentos de la fixture terminen en `--remount-ro <destino>`. El control de immutable usa la variante tipada `NoRemountRo` (perfil `experimental:no_remount_ro`), que exige una fixture sellada. La lista cerrada pasa a 17 variantes |
+| F3 | Texto inexacto del control de network | Corregido arriba |
+| F4 | Tests de separación débiles | El escaneo estático acepta también comillas simples, cubre más opciones (`--setenv`, `--symlink`, `--bind-try`, `--add-seccomp-fd`, `--userns`…) y en sealed_copy exime solo `mount_args`. Un test comprueba que importar `claude_trials` no carga ningún módulo de Bubblewrap ni del lanzador |
+| F5 | Los informes no publicaban perfil ni digest | Resuelto en 9b.7 (`launches`) |
+
+Todos los tests nuevos fallaron antes de la corrección, salvo los de F4: el código ya cumplía la regla y lo que faltaba era que el test lo vigilara.
+
+Tras la corrección, los 24 probes dan observed_success con todos sus checks y la suite completa pasa (OK), sin procesos ni directorios residuales.

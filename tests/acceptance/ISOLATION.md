@@ -397,3 +397,22 @@ Sin cambios en las garantías:
 - no se ha ejecutado Claude ni se ha habilitado la ejecución real.
 
 Las secciones anteriores de este documento se conservan tal como se registraron; las correcciones posteriores aparecen como entradas nuevas, con su procedencia.
+
+## B01.4c.2 — recuperación tras la caída y locks B16: cubierto por supervisor_crash
+
+El plan B01.4c (rama remota, 2026-12-04) dejaba para B01.4c.2 dos comprobaciones: la liberación de locks B16 y la recuperación tras la caída del supervisor. La historia local las había resuelto antes, sin usar ese nombre, en `scripts/trial_bwrap_supervisor_crash.py` (secciones «B01.4 I11 — evidencia parcial ante caída del supervisor» y siguientes).
+
+Ese probe tiene un supervisor desechable que reserva un ensayo B16, toma el lock de escritor y captura con el lanzador de producción. Después lo mata con SIGKILL y comprueba:
+- `lock_released` y `storage_consistent`;
+- `single_trial` y `no_false_completion`;
+- `partial_output_preserved` y `partial_unsealed_after_crash`;
+- `recovery_verified`: `seal()` marca el ensayo `recovered_partial`, sin estado de ejecución.
+
+Ejecución en este equipo (2026-12-10, bc5e9e4): observed_success, 10/10 checks; el checkpoint queda en `recovered_partial`, con `synthetic-stdout.bin` y `synthetic-stderr.bin` preservados. No se añade un probe duplicado.
+
+Sigue sin cubrir:
+- la caída del propio observador;
+- la recolección de huérfanos por init fuera del namespace;
+- la durabilidad ante caída del sistema o pérdida de energía (solo hay fsync al cerrar);
+- una caída durante la publicación de un checkpoint más allá de `finish_publication`;
+- el respaldo físico independiente de B16, que requiere una acción del usuario en un dispositivo independiente y sigue bloqueando nuevos ensayos reales.

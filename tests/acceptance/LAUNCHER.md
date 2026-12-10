@@ -451,4 +451,4 @@ Límites que siguen abiertos:
 - Arquitecturas distintas de x86_64 quedan en not_verified (D4).
 - Señuelos ocultos por el tmpfs de `/tmp` fuera de alcance (D5).
 - En hijo y nieto de processes, `private_fd_absent` mide el payload, no el aislamiento.
-- B01.4c.2 (recuperación tras caída y locks B16) y el respaldo físico independiente de B16 siguen pendientes.
+- B01.4c.2 está cubierto por supervisor_crash (ver ISOLATION.md). El respaldo físico independiente de B16 sigue pendiente: es una acción del usuario.

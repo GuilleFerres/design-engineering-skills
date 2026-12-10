@@ -312,3 +312,11 @@ Hallazgo: el SIGTERM por defecto de Python mata el supervisor sin limpieza (cód
 Validación local en este equipo sin sudo sobre b6dd8b8 más el cambio: supervisor_signals observed_success, 16/16 checks; 4/4 tests específicos y 446/446 globales en 34,644 s, OK; sin procesos residuales.
 
 Alcance: una sola señal en el punto de espera del payload. No se prueban una segunda señal durante la limpieza (doble Ctrl+C), la señal durante identify_pid1 o la publicación de checkpoints, SIGHUP ni SIGQUIT. El runner real (scripts/claude_trials.py) no instala el manejador de SIGTERM ni usa esta captura; integrarlo queda pendiente. Las 15 capacidades siguen not_verified; execution_allowed y boundary_verified false.
+
+## B01.4 prioridad 9a — I04: enlaces duros en la copia sellada
+
+tests/test_trial_bwrap_sealed_copy.py añade cuatro tests reales. Un enlace duro preexistente hacia fuera de la fixture y otro entre dos nombres dentro de ella se rechazan en la inspección del anclaje (nlink distinto de 1). Un enlace duro creado después de la inspección y antes del sellado se rechaza al sellar, porque cambia nlink y ctime en la identidad. Por último, tras sellar se crea un alias fuera de la fixture y se escribe por él sobre el mismo inode, sin truncar. El nombre original ve los bytes nuevos, lo que demuestra que el alias funciona, mientras que el memfd sellado y el workload en Bubblewrap siguen viendo los bytes inspeccionados (inventario exacto con huellas). Sin cambios de código: las comprobaciones ya existían, pero hasta ahora no había ninguna prueba de explotación.
+
+Validación local en este equipo sin sudo sobre 0dcba72 más el cambio: 16/16 tests específicos y 450/450 globales, OK.
+
+Alcance: solo se prueba sobre el ext4 de /tmp de este equipo, con fixtures sintéticas pequeñas. Queda la segunda parte de la prioridad 9: lanzador único para todos los probes. Las 15 capacidades siguen not_verified; execution_allowed y boundary_verified false.

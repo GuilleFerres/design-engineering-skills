@@ -313,9 +313,9 @@ def execute(run, meta, case, args, evidence=None):
         if blocked_reason is None:
             try:
                 if max_calls is None:
-                    p = subprocess.run(argv, cwd=project, env=env, input=case["prompt"].encode(),
-                                       stdout=stdout, stderr=stderr, timeout=args.timeout)
-                    rc = p.returncode
+                    # Own session and group kill, so an interruption stops descendants too.
+                    rc = trial_resources.run_group(argv, project, env, case["prompt"].encode(),
+                                                   stdout, stderr, args.timeout)
                 else:
                     rc, stop, supervision = trial_resources.supervise(
                         argv, project, env, case["prompt"].encode(),
@@ -393,6 +393,12 @@ def main():
             p.add_argument("--budget", type=float, default=1.0)
             p.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
+    # SIGTERM takes the same orderly path as Ctrl+C (KeyboardInterrupt).
+    with trial_resources.sigterm_as_interrupt():
+        return _main(args)
+
+
+def _main(args):
     try:
         catalog, cases = catalog_cases()
         if args.action == "list":

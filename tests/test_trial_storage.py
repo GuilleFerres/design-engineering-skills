@@ -333,12 +333,12 @@ class StorageTests(unittest.TestCase):
         help_text = "\n".join("  " + f + " <value>" for f in runner.FLAGS)
         for interrupted in (False, True):
             output = io.StringIO()
-            def fake_run(*args, **kwargs):
-                kwargs["stdout"].write(b'{"type":"system","subtype":"init","session_id":"synthetic"}\n')
+            def fake_run(argv, cwd, env, prompt, stdout, stderr, timeout):
+                stdout.write(b'{"type":"system","subtype":"init","session_id":"synthetic"}\n')
                 if interrupted:
                     raise KeyboardInterrupt
-                kwargs["stdout"].write(b'{"type":"result","subtype":"success","is_error":false,"session_id":"synthetic","num_turns":3}\n')
-                return SimpleNamespace(returncode=0)
+                stdout.write(b'{"type":"result","subtype":"success","is_error":false,"session_id":"synthetic","num_turns":3}\n')
+                return 0
             before = set(self.root.iterdir()) if self.root.exists() else set()
             argv = ["runner", "run", "--case", self.case["id"], "--model", "synthetic",
                     "--environment", "test", "--confirm-isolation"]
@@ -349,7 +349,7 @@ class StorageTests(unittest.TestCase):
                  patch.object(skills, "install"), \
                  patch.object(runner.shutil, "which", return_value="/fake/claude"), \
                  patch.object(runner.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
-                 patch.object(runner.subprocess, "run", side_effect=fake_run), \
+                 patch.object(runner.trial_resources, "run_group", side_effect=fake_run), \
                  patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
                 self.assertEqual(runner.main(), int(interrupted))
             trial, = set(self.root.iterdir()) - before

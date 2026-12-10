@@ -6,6 +6,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 
 # No native mechanism has passed a version-specific capability test yet.
 # Help text or an operator assertion alone must never populate this registry.
@@ -102,6 +103,46 @@ def kill_group(proc):
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
+
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+@contextmanager
+def sigterm_as_interrupt():
+    """Route SIGTERM through the KeyboardInterrupt cleanup path; restore on exit.
+
+    Python's default SIGTERM kills the process without running cleanup, so a
+    service-manager stop would orphan the agent tree and skip checkpoints.
+    Must be entered from the main thread.
+    """
+    previous = signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run_group(argv, cwd, env, prompt, stdout, stderr, timeout):
+    """subprocess.run equivalent that stops the whole agent tree, not only the child.
+
+    On POSIX the child gets its own session; on timeout or any interruption the
+    group is killed and the exception is re-raised unchanged. Returns the exit code.
+    """
+    posix = os.name == "posix"
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout,
+                          stderr=stderr, start_new_session=posix) as proc:
+        try:
+            proc.communicate(prompt, timeout=timeout)
+        except BaseException:
+            if posix:
+                kill_group(proc)
+            else:
+                proc.kill()
+            proc.wait()
+            raise
+    return proc.returncode
 
 
 def supervise(argv, cwd, env, prompt, stdout, stderr, timeout, max_calls):

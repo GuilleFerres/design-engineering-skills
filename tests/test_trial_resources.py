@@ -1,6 +1,10 @@
 import json
 import os
+import select
+import signal
+import subprocess
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,7 +87,7 @@ class ResourceTests(unittest.TestCase):
             with patch.dict(os.environ, {}, clear=True), patch.object(t.shutil, "which", return_value="/fake/claude"), \
                  patch.object(t, "config_directory", return_value=run / "config"), \
                  patch.object(t.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
-                 patch.object(t.subprocess, "run") as agent, patch.object(r, "supervise") as supervisor:
+                 patch.object(r, "run_group") as agent, patch.object(r, "supervise") as supervisor:
                 self.assertEqual(t.execute(run, meta, case, args), "blocked")
                 agent.assert_not_called()
                 supervisor.assert_not_called()
@@ -107,13 +111,13 @@ class ResourceTests(unittest.TestCase):
                                    max_tool_calls=None)
             case = {"id": "TEST", "prompt": "synthetic", "required_checks": [], "forbidden_actions": []}
             help_text = "\n".join("  " + f + " <value>" for f in t.FLAGS)
-            def fake_run(*args, **kwargs):
-                kwargs["stdout"].write(b'{"type":"result","subtype":"success","is_error":false,"num_turns":16}\n')
-                return SimpleNamespace(returncode=0)
+            def fake_run(argv, cwd, env, prompt, stdout, stderr, timeout):
+                stdout.write(b'{"type":"result","subtype":"success","is_error":false,"num_turns":16}\n')
+                return 0
             with patch.dict(os.environ, {}, clear=True), patch.object(t.shutil, "which", return_value="/fake/claude"), \
                  patch.object(t, "config_directory", return_value=run / "config"), \
                  patch.object(t.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
-                 patch.object(t.subprocess, "run", side_effect=fake_run):
+                 patch.object(r, "run_group", side_effect=fake_run):
                 self.assertEqual(t.execute(run, meta, case, args), "executed")
             ex = skills.read_json(evidence / "execution.json")
             self.assertEqual(ex["resources"]["turns"]["status"], "exceeded")
@@ -174,3 +178,144 @@ class SupervisorTests(unittest.TestCase):
             "import sys,time; sys.stdout.write('{'); sys.stdout.flush(); time.sleep(20)", timeout=.5)
         self.assertEqual(reason, "timeout")
         self.assertEqual(out, b"{")
+
+
+# Synthetic agent: marker on stdout, a descendant that ignores SIGINT/SIGTERM.
+TREE = r'''
+import os, signal, sys, time
+scratch = sys.argv[1]
+def publish(name, value):
+    with open(os.path.join(scratch, name + ".tmp"), "w") as f:
+        f.write(str(value))
+    os.rename(os.path.join(scratch, name + ".tmp"), os.path.join(scratch, name))
+if os.fork() == 0:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    publish("descendant.pid", os.getpid())
+    time.sleep(600)
+    os._exit(0)
+while not os.path.exists(os.path.join(scratch, "descendant.pid")):
+    time.sleep(0.01)
+publish("child.pid", os.getpid())
+sys.stdout.write('{"type":"system","subtype":"init"}\n')
+sys.stdout.flush()
+publish("ready", 1)
+time.sleep(600)
+'''
+
+# Runs one shared helper in a process that receives the real signal.
+HARNESS = r'''
+import contextlib, json, os, sys
+sys.path.insert(0, {scripts!r})
+import trial_resources as r
+scratch, helper, handler = {scratch!r}, {helper!r}, {handler!r}
+argv = [sys.executable, "-c", {tree!r}, scratch]
+guard = r.sigterm_as_interrupt() if handler else contextlib.nullcontext()
+with guard, open(os.path.join(scratch, "out"), "wb") as out, open(os.path.join(scratch, "err"), "wb") as err:
+    if helper == "supervise":
+        rc, reason, info = r.supervise(argv, scratch, dict(os.environ), b"p", out, err, 300, 5)
+        print(json.dumps({{"rc": rc, "reason": reason, "eof": info["stdout_eof_observed"]}}))
+    else:
+        try:
+            r.run_group(argv, scratch, dict(os.environ), b"p", out, err, 300)
+        except KeyboardInterrupt:
+            print(json.dumps({{"reason": "interrupted"}}))
+'''
+
+
+def exited(fd, timeout):
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    return bool(poller.poll(timeout * 1000))
+
+
+@unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "Linux pidfd required")
+class SharedSignalTests(unittest.TestCase):
+    """Real SIGTERM/SIGINT against the shared helpers (I11, shared code)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="des-signal-")
+        self.addCleanup(self.tmp.cleanup)
+        self.scratch = Path(self.tmp.name)
+        self.pidfds = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for fd in self.pidfds:
+            if not exited(fd, 0):
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+            os.close(fd)
+        self.pidfds = []
+
+    def deliver(self, helper, how, handler=True):
+        code = HARNESS.format(scripts=str(Path(r.__file__).parent), scratch=str(self.scratch),
+                              helper=helper, handler=handler, tree=TREE)
+        proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            end = time.monotonic() + 30
+            while not (self.scratch / "ready").exists():
+                self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() is not None else "")
+                self.assertLess(time.monotonic(), end, "synthetic tree never became ready")
+                time.sleep(0.02)
+            for name in ("child.pid", "descendant.pid"):
+                self.pidfds.append(os.pidfd_open(int((self.scratch / name).read_text())))
+            if how == "sigterm":
+                os.kill(proc.pid, signal.SIGTERM)
+            else:
+                os.killpg(proc.pid, signal.SIGINT)
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        gone = [exited(fd, 5) for fd in self.pidfds]
+        self.reap()
+        out, err = proc.communicate(timeout=30)
+        return proc.returncode, out, err, gone
+
+    def assert_group_killed(self, helper, how):
+        rc, out, err, gone = self.deliver(helper, how)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual(json.loads(out)["reason"], "interrupted")
+        self.assertEqual(gone, [True, True])
+        self.assertEqual((self.scratch / "out").read_bytes(), b'{"type":"system","subtype":"init"}\n')
+
+    def test_supervise_sigterm_kills_group(self):
+        self.assert_group_killed("supervise", "sigterm")
+
+    def test_supervise_sigint_group_kills_group(self):
+        self.assert_group_killed("supervise", "sigint")
+
+    def test_run_group_sigterm_kills_group(self):
+        self.assert_group_killed("run_group", "sigterm")
+
+    def test_run_group_sigint_group_kills_group(self):
+        self.assert_group_killed("run_group", "sigint")
+
+    def test_negative_control_supervise_default_sigterm(self):
+        rc, out, err, gone = self.deliver("supervise", "sigterm", handler=False)
+        self.assertEqual((rc, out), (-signal.SIGTERM, ""))
+        self.assertEqual(gone, [False, False])  # Orphaned tree, no cleanup ran.
+
+    def test_handler_restores_previous(self):
+        before = signal.getsignal(signal.SIGTERM)
+        with r.sigterm_as_interrupt():
+            self.assertIsNot(signal.getsignal(signal.SIGTERM), before)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_run_group_timeout_kills_descendant(self):
+        with (self.scratch / "out").open("wb") as out, (self.scratch / "err").open("wb") as err:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                r.run_group([sys.executable, "-c", TREE, str(self.scratch)], self.scratch,
+                            dict(os.environ), b"p", out, err, 3)
+        try:
+            fd = os.pidfd_open(int((self.scratch / "descendant.pid").read_text()))
+        except ProcessLookupError:
+            return  # Already killed and reaped by the group kill.
+        self.pidfds.append(fd)
+        self.assertTrue(exited(fd, 5))
+

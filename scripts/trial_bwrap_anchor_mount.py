@@ -72,11 +72,18 @@ def _experiments():
     return trial_bwrap_experiments
 
 
-def boundary(fd):
-    """Base launcher with the anchored descriptor bound at /atlas (9b.4, group 4)."""
+def boundary(fd, bootstrap=True):
+    """Base launcher with the anchored descriptor bound at /atlas (9b.4, group 4).
+
+    bootstrap=False is the 9b.5 attribution control for anchor_fd_absent.
+    """
     experiments = _experiments()
-    return experiments.build(fixture=None, variants=(experiments.AnchoredSource(fd, "/atlas"),),
-                             justification=JUSTIFICATION)
+    variants = (experiments.AnchoredSource(fd, "/atlas"),)
+    justification = JUSTIFICATION
+    if not bootstrap:
+        variants += (experiments.NoBootstrap(),)
+        justification += "; control without the closing bootstrap to attribute anchor_fd_absent"
+    return experiments.build(fixture=None, variants=variants, justification=justification)
 
 
 def command(boundary):
@@ -102,7 +109,8 @@ def private_fixture(path, content):
         out.write(content)
 
 
-def run(base):
+def run(base, bootstrap=True):
+    """bootstrap=False is a test-only attribution control (9b.5)."""
     original = base / "atlas"
     moved = base / "original"
     private_fixture(original, b"original synthetic")
@@ -121,7 +129,7 @@ def run(base):
         else:
             checks["path_replacement_rejected"] = False
             return checks
-        bounded = boundary(fd)
+        bounded = boundary(fd, bootstrap)
         argv = command(bounded)
         result = subprocess.run(argv, cwd="/", env={"LANG": "C"},
                                 stdin=subprocess.DEVNULL, capture_output=True,

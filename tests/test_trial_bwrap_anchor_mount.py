@@ -141,3 +141,33 @@ class AnchoredMountTests(unittest.TestCase):
                 args = probe.command(probe.boundary(fd))
                 self.assertEqual(args[args.index("-c")+1:args.index("-c")+3],
                                  [probe.BOOTSTRAP, probe.PAYLOAD])
+
+
+@unittest.skipUnless(sys.platform == "linux" and probe.startup.startup_probe()["startup"] == "observed_success",
+                     "Bubblewrap startup required")
+class AttributionControlTests(unittest.TestCase):
+    """9b.5: the closing bootstrap is the only cause of anchor_fd_absent."""
+
+    def run_probe(self, bootstrap):
+        with tempfile.TemporaryDirectory(prefix="des-anchor-control-", dir="/tmp") as directory:
+            return probe.run(Path(directory), bootstrap)
+
+    def test_without_bootstrap_the_anchor_reaches_the_payload(self):
+        # Bubblewrap does not close the anchored descriptor it binds from.
+        checks = self.run_probe(False)
+        self.assertFalse(checks["anchor_fd_absent"])
+        for name in probe.EXPECTED - {"anchor_fd_absent"}:
+            self.assertTrue(checks[name], name)
+
+    def test_with_bootstrap_the_anchor_is_closed(self):
+        self.assertTrue(self.run_probe(True)["anchor_fd_absent"])
+
+    def test_control_profile(self):
+        r, w = os.pipe()
+        try:
+            self.assertEqual(probe.boundary(r, bootstrap=False).profile,
+                             "experimental:anchored_source+no_bootstrap")
+            self.assertEqual(probe.boundary(r).profile, "experimental:anchored_source")
+        finally:
+            os.close(r)
+            os.close(w)

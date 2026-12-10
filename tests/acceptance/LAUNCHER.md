@@ -281,7 +281,7 @@ Comparación diferencial en este equipo, con la salida previa capturada antes de
 Cambios de significado:
 - Los cuatro probes se ejecutan ahora bajo el filtro seccomp. filesystem e integration ganan además `--cap-drop ALL` y BOOTSTRAP; anchor_mount e immutable ya los tenían. En integration cambia el orden del argv: `--info-fd` va después de `--chdir /` y de `--seccomp`, en lugar de ir antes de `--clearenv`. Bubblewrap no depende de ese orden, y el PID 1, el PPID y el byte «G» por stdin no cambian, porque BOOTSTRAP hace exec in situ.
 - En immutable, `nested_userns_denied` sigue atribuyéndose a `--disable-userns`: el filtro no deniega `unshare`, y el control sin la restricción sigue creando un userns anidado (test real).
-- En filesystem e integration, el payload arranca ahora con los FD mayores que 2 cerrados y con entorno vacío (BOOTSTRAP). Ninguno de sus checks mide descriptores ni entorno, así que no aparece una causa doble nueva. En anchor_mount, `anchor_fd_absent` ya tenía dos causas antes de migrar (Bubblewrap y BOOTSTRAP), y sigue así.
+- En filesystem e integration, el payload arranca ahora con los FD mayores que 2 cerrados y con entorno vacío (BOOTSTRAP). Ninguno de sus checks mide descriptores ni entorno, así que no aparece una causa doble nueva. En anchor_mount, `anchor_fd_absent` se atribuía a dos causas (Bubblewrap y BOOTSTRAP). El control de 9b.5 demostró que solo hay una: BOOTSTRAP.
 
 Suite: 502/502, OK. Excluye `tests/test_claude_trials_signals.py`, un archivo sin versionar de la tarea T8 que apareció durante esta subfase y no pertenece a ella; sus 4 fallos no dependen de este cambio. `skills.py validate` y `acceptance.py` dan OK, y no quedan procesos bwrap residuales.
 
@@ -293,3 +293,29 @@ Suite: 502/502, OK. Excluye `tests/test_claude_trials_signals.py`, un archivo si
 Hallazgo: en hijo y nieto, `private_fd_absent` sigue siendo verdadero aunque el padre vea el descriptor filtrado. El payload los lanza con el `close_fds=True` por defecto de `subprocess.run`. En esos dos niveles, el check mide el payload y no el aislamiento. El informe no cambia (25/25); el alcance se documenta aquí.
 
 **9b.6 (estático)**: `SingleLauncherTests` falla si un script fuera del lanzador escribe opciones de Bubblewrap. Las excepciones permitidas son startup (D3) y `sealed_copy.mount_args`, que solo consume el lanzador. Se comprobó que detecta un script infractor de prueba.
+
+**9b.5 (cierre)**: controles negativos y doble causa.
+- **anchor_mount.** El control `anchored_source+no_bootstrap` (justificado y solo para tests) da `anchor_fd_absent` falso. El resto de checks sigue verdadero. Bubblewrap no cierra el descriptor anclado del que monta `/atlas`, así que la única causa del check es BOOTSTRAP. Esto corrige la nota de 9b.4 (grupo 4), que daba dos causas.
+- **Inventario.** Todos los controles negativos son perfiles experimentales tipados que se construyen con `experiments.build`. Una búsqueda en scripts y tests no encontró ninguno que manipule el argv: las apariciones restantes de opciones de Bubblewrap en los tests son aserciones de lectura.
+
+| Probe | Control | Variante |
+|---|---|---|
+| boundary | red, montajes host, tmpfs, sustitución de fichero sellado, sin seccomp, sin restricción de userns | `ShareNet`, `HostBinds`, `ExtraTmpfs`, `SealedFileOverride`, `NoSeccomp`, `NoUsernsRestriction` |
+| network_external | red compartida | `ShareNet` |
+| host_decoys | montajes host amplios | `HostBinds` |
+| inherited_fds | FD filtrado sin bootstrap | `LeakedFds` + `NoBootstrap` |
+| processes | atribución de FD y entorno | `LeakedFds` + `NoBootstrap` |
+| anchor_mount | atribución de `anchor_fd_absent` | `NoBootstrap` |
+| seccomp | sin filtro | `NoSeccomp` |
+| immutable | userns anidado | `NoUsernsRestriction` |
+| supervisor_crash | init ejecutado como PID 1 | `AsPid1` |
+| fail_closed | backend o montaje inválidos | `BackendOverride`, `HostBinds`, `WritableMarker` |
+| active_runtime | entradas extra en la raíz | `MinimalRoot` + `ExtraTmpfs` |
+| descendants | FD filtrado en el relé | `LeakedFds` + `NoBootstrap` + `Relay` |
+
+Ninguna doble causa del riesgo 2 queda sin atribuir:
+- **processes:** atribuido en el commit cac9965.
+- **anchor_mount:** atribuido en esta entrada.
+- **filesystem, integration y network:** no miden descriptores ni entorno.
+
+Límite: en hijo y nieto de processes, `private_fd_absent` mide el `close_fds` del payload, no el aislamiento (documentado en cac9965).

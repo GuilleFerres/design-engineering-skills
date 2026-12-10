@@ -1,0 +1,117 @@
+# B01.4 prioridad 9b — lanzador único: inventario y diseño (9b.0)
+
+Estado: propuesta para aprobación, 2026-12-10. No hay código cambiado. Inventario realizado por lectura del código en d79bbd5 (dos exploradores de solo lectura y comprobación puntual), sin ejecutar probes. Ninguna afirmación de este documento amplía garantías: las 15 capacidades siguen not_verified; execution_allowed y boundary_verified false.
+
+## 1. Alcance real
+
+El plan hablaba de 15 probes, pero son 22 los scripts que construyen argumentos de Bubblewrap: 15 a partir de `trial_bwrap_probe.probe_command()`, 3 con argv propio (integration, minimal_runtime y active_runtime, que reutiliza el de minimal_runtime) y 4 que ya pasan por Boundary. evidence no lanza nada: hereda el lanzamiento de lifecycle. El runner real (`scripts/claude_trials.py`) no usa Bubblewrap.
+
+## 2. Base actual de Boundary
+
+`trial_bwrap_boundary.build_boundary` = `probe_command()[:-3]` (`--unshare-all --unshare-user --disable-userns --die-with-parent --new-session`, ro-bind de `/usr`, `/lib` y `/lib64`, `--proc`, `--dev`, `--tmpfs /tmp`, `--clearenv`, `--chdir /`) + `--cap-drop ALL` + `sealed_copy.mount_args` (tmpfs en `/atlas`, solo archivos de datos, `--remount-ro`) + `--seccomp <fd>` (memfd sellado, solo x86_64). El payload arranca con `anchor_mount.BOOTSTRAP`, que cierra los FD mayores que 2 y hace exec de python3 con entorno vacío. El digest cubre argv y bytes del programa seccomp.
+
+Límites actuales: `Boundary(args)` acepta cualquier tupla de argumentos; `Boundary(base.args + ("--share-net",))` y `without_seccomp` se usan libremente; `execute()` solo sirve para el payload de huella propio (bloqueante, exige rc 0 y stderr vacío); destino y ejecutables de la copia sellada están fijados; `launch_fds` depende de que cada llamante lo use.
+
+## 3. Inventario por probe
+
+Columnas: P = propiedad; A = configuración actual (falta respecto a la base); O = objetivo; R = requisitos especiales; S = cambio de significado; H = evidencias históricas; C = criterio de aceptación de la migración.
+
+### Grupo 1 — ya en Boundary
+
+| Probe | P | A | O | R | S | H | C |
+|---|---|---|---|---|---|---|---|
+| boundary (I14) | equivalencia preflight/principal, evaluación de 10 capacidades | base completa (referencia) | base vía contrato nuevo | python3 de /usr; `standard_descriptors_only` admite [3] | ninguno | prioridades 1 y 6b | mismos checks y valores; controles negativos actuales reexpresados como variantes |
+| host_decoys (I03/I05/I06) | señuelos en HOME real y /run/user | base + argv propio con BOOTSTRAP | base vía contrato | HOME y /run/user reales; control de montaje amplio vía `extra` | ninguno | prioridad 2 | `extra` pasa a variante experimental tipada; mismos checks |
+| inherited_fds (I09) | 4 FD filtrados a propósito inutilizables | base + `pass_fds` extra | base + extensión tipada «FD heredados» | los FD deben llegar al sandbox | ninguno | prioridad 6a | control sin BOOTSTRAP como variante; mismos checks |
+| seccomp (I09) | denylist con EPERM atribuible | base | base | x86_64; ptrace a hijo | ninguno | prioridad 6b | control sin seccomp como variante; mismos checks |
+
+### Grupo 2 — compatibles (9b.3)
+
+| Probe | P | A | O | R | S | H | C |
+|---|---|---|---|---|---|---|---|
+| sealed_copy (I04) | copia sellada inmutable ante escritor del mismo UID | base sin `--seccomp` | base | ninguno | ninguno: solo añade el filtro | B01.4 I04, 9a | mismos checks; `memfd_absent` sigue siendo cierto con el memfd del filtro |
+| network (I08 loopback) | sin red salvo lo, connect bloqueado | probe_command sin cap-drop, seccomp, sellado ni BOOTSTRAP | base | el socket Unix por ruta vive en /tmp del host, tapado por `--tmpfs /tmp` (hueco ya conocido) | no material: el filtro no toca sockets | B01.2c | mismos errno por llamada, no solo PASS |
+| network_external (I08) | receptores fuera de loopback y DNS | probe_command + `--share-net` en el control | base; control = variante `share_net` sobre los mismos args | IPv4 no loopback e IPv6 global | el control mejora: solo difiere una bandera | prioridad 4 | 13/13; el control alcanza los 4 receptores |
+| processes (I05/I07/I09) | PID ns, HOME, entorno, FD, capacidades en 3 niveles | probe_command + cap-drop, entorno con secreto, sin BOOTSTRAP | base | los descendientes leen su código de `/proc/self/cmdline` | `secret_environment_absent` y `private_fd_absent` tendrán dos causas (clearenv/BOOTSTRAP y close_fds); hoy ya no prueban Bubblewrap | B01.2d | mismos checks; se documenta la doble causa y se añade control que la separe (9b.5) |
+| fail_closed (I10) | bloqueo antes del payload | backend sustituido + `--bind` escribible para el marcador | base + extensión «backend» + extensión «marcador escribible» experimental | `args[0]` sustituido; stderr esperado | los escenarios namespace y montaje probarían el lanzador real; riesgo de bloqueo por causa ajena (falta de FD del filtro) mitigado por stderr exacto | prioridad 3 | cada escenario bloquea por el stderr esperado; el control válido crea el marcador |
+| bind_mounts (I04/I06) | rechazo de bind mounts reales del mismo dispositivo | `probe_command()[:-6]` + binds del host rw/ro, inspección dentro | base + variante experimental «binds de host» (cerrada) | inspección del anclaje dentro del sandbox | ninguno: /atlas sellado es irrelevante para la medida | B01.4 I04/I06 | 6/6; control con mount_id constante sigue fallando |
+
+### Grupo 3 — especiales con adaptador de captura (9b.4)
+
+| Probe | P | A | O | R | S | H | C |
+|---|---|---|---|---|---|---|---|
+| lifecycle (I11/I12) | timeout, huérfano, límites stdout/stderr | probe_command + cap-drop + `--info-fd`; sin seccomp, sellado ni BOOTSTRAP | base + extensión «info_fd» vía adaptador | `_capture_fixed` fija `pass_fds=(info_w,)`; byte «G» por stdin; `getppid()==1`; sin `--as-pid-1` | ninguno si BOOTSTRAP conserva PID, PPID y stdin (hace exec in situ) | B01.2e, B01.3c | 45/45 checks iguales; PID 1 identificado por pidfd |
+| evidence (I11/I15) | escritura continua B16 | hereda lifecycle | hereda | sink obligatorio | ninguno | B01.3d, I11 | 45/45 |
+| invalid_output (I12) | salida inválida activa | como lifecycle | como lifecycle | `pgrep sleep 47` | ninguno | prioridad 7 | 30/30; control negativo sin contador igual |
+| supervisor_crash (I11) | SIGKILL del supervisor | supervisor en proceso aparte, argv como lifecycle | base construida dentro del supervisor | memfd del filtro y sellados por proceso; tests parchean la cadena `'"--cap-drop", "ALL", "--info-fd"'` | ninguno; depende de `--die-with-parent`, que la base conserva | I11 | 10/10; control `--as-pid-1` reexpresado como variante experimental |
+| supervisor_signals (I11) | SIGINT/SIGTERM reales | como crash | como crash | bwrap en su propia sesión | ninguno | prioridad 8 | 16/16; control sin manejador igual |
+
+### Grupo 4 — especiales con variante experimental justificada (9b.4)
+
+| Probe | P | A | O | R | S | H | C |
+|---|---|---|---|---|---|---|---|
+| filesystem (I01/I02/I03) | lectura de fixture, escritura denegada sobre un bind ro del host vivo, symlink externo | `--ro-bind <fixture host> /atlas` | base + variante experimental «fixture por bind ro» (no la copia sellada) | la fixture contiene un symlink que la inspección del anclaje rechaza | con copia sellada, `host_inventory_unchanged` sería trivial y los checks `external_symlink_*` no podrían prepararse: se perdería la propiedad | B01.2b | se mantiene el bind ro como variante declarada; mismos checks |
+| integration (B01.3e) | plan de montajes `IsolationConfig`/`build_plan` de extremo a extremo | argv propio con `plan.mounts` por ruta | base + variante experimental «plan de montajes» | revalidación del plan dentro de `command` | con copia sellada, `plan_revalidated` y los digest de plan quedarían decorativos | B01.3e | variante declarada; 25/25 y digest de plan registrados |
+| anchor_mount (B01.4a.2) | bind anclado de `/proc/self/fd/N` con identidad del host | `--ro-bind /proc/self/fd/N /atlas` | base sin copia sellada + variante «fuente anclada» | identidad dev/ino del host dentro | con tmpfs, `original_identity` no puede cumplirse | B01.4a.2 | variante declarada; 9/9 |
+| immutable (I13) | perfil/lanzador/runtime inmutables, `--file` para ELF | base sin seccomp, destino `/immutable`, ejecutables | base con destino y ejecutables tipados; control sin `--disable-userns` como variante | `--ro-bind-data` falla execve (ENOENT) | ninguno; el filtro no deniega unshare | I13 | mismos checks; el control sigue creando un userns anidado |
+
+### Grupo 5 — fuera de la base por diseño
+
+| Probe | P | A | O | R | S | H | C |
+|---|---|---|---|---|---|---|---|
+| minimal_runtime (B01.4b.2) | ELF estático sin /usr, /lib, /proc ni /dev | argv propio mínimo | perfil experimental «raíz mínima»: sin la base de montajes; añade solo seccomp | sin python, así que no hay BOOTSTRAP posible | forzar la base anularía «sin /usr» y el ELF seguiría pasando: falso éxito silencioso | B01.4b.2 | 5/5; la raíz no contiene /usr |
+| active_runtime (B01.4b.3-4) | entorno vacío, FD cerrados, rutas ausentes, inventario de raíz | reutiliza minimal_runtime | mismo perfil «raíz mínima» + seccomp | `close_range` (no denegado) | forzar la base rompería el probe por diseño | B01.4b.3-4 | 4/4 e inventario de raíz exacto |
+| startup (probe) | Bubblewrap arranca | `probe_command` + echo | se queda como requisito previo, fuera del contrato | — | pasarlo por Boundary sería circular y lo haría depender de x86_64 | B01.2a | sin cambios; se añade un check aparte de arranque por Boundary |
+| descendants (I07) | mismos resultados en hijo y nieto | parchea los constructores de 4 probes e inserta un relé tras `--` | relé insertado después de BOOTSTRAP mediante extensión «relé» | depende de nombres de constructor y forma del argv | hoy los relés intermedios corren antes de BOOTSTRAP y heredan todos los FD; tras la migración cambia qué estado de FD ven los intermedios | prioridad 5 | 31/31; `_relayed` sigue detectando un probe que se salte el contrato |
+
+## 4. Riesgos detectados
+
+1. **Falso éxito silencioso.** Forzar la base sobre minimal_runtime, active_runtime, anchor_mount, filesystem o integration haría que siguieran pasando mientras dejan de medir su propiedad. Mitigación: grupos 4 y 5 como perfiles o variantes declarados, y criterio de equivalencia por check y valor, no por PASS.
+2. **Atribución doble.** Con BOOTSTRAP y `--clearenv`, los checks de entorno y FD de processes, filesystem y network tienen dos causas. Mitigación: controles que quiten una causa (9b.5) o documentar que el check no atribuye.
+3. **Bypass del contrato.** Hoy `Boundary(args)` acepta cualquier argv. Si solo se añade un constructor nuevo, el antiguo sigue siendo una puerta trasera. Mitigación: Boundary deja de aceptar argv libre y se deriva de una especificación validada.
+4. **Límite de Python.** Dentro del mismo proceso, ningún mecanismo de Python impide de forma absoluta que código malicioso construya un argv a mano. La separación es de interfaz, se verifica con tests estáticos y dinámicos y no es una frontera de seguridad frente a código hostil del propio repositorio. Así se documentará.
+5. **Dependencia de plataforma.** Con seccomp en la base, en cualquier arquitectura distinta de x86_64 todos los probes migrados pasan a not_verified. Es fail-closed, pero amplía el alcance del fallo.
+6. **Captura.** `_capture_fixed` fija `pass_fds=(info_w,)` y no puede pasar el filtro ni los sellados; `execute()` es bloqueante. Hace falta un adaptador nuevo que reciba un Boundary, sin tocar la semántica de cancelación por pidfd.
+7. **Memfd por proceso.** crash y signals deben construir el Boundary dentro del proceso supervisor; sus tests parchean cadenas del código y habrá que reescribirlos como variantes.
+8. **Huecos conocidos no resueltos.** Los señuelos en /tmp del host de filesystem, network (socket por ruta) y processes siguen tapados por `--tmpfs /tmp`. La migración no los arregla y no debe presentarse como si lo hiciera.
+9. **Evidencias históricas.** Los resultados anteriores se obtuvieron con otros lanzadores. No se reescriben: cada entrada nueva cita el commit y el perfil, y los informes añaden el perfil y el digest del lanzador.
+
+## 5. Diseño propuesto
+
+1. **Especificación tipada.** `LaunchSpec` (dataclass congelada) con campos cerrados: `fixture` (sellada: entradas y descriptores), `sealed_target` y `executables` (solo destinos de una lista cerrada: `/atlas`, `/immutable`), `extensions` (tupla de tipos cerrados: `InfoFd(fd)`, `InheritedFds(fds)` y `Relay(depth)`) y `profile`. Boundary se construye solo a partir de una spec; argv y digest se derivan de ella, y el digest cubre spec, argv y programa seccomp. No se acepta ningún argv libre.
+2. **Perfiles.** `production` = base completa sin variantes. Los perfiles experimentales forman un enum cerrado, cada uno con justificación escrita y ligado a un probe: `share_net`, `no_seccomp`, `no_bootstrap`, `no_userns_restriction`, `as_pid_1`, `host_binds` (lista cerrada de binds por probe), `ro_bind_fixture`, `anchored_source`, `mount_plan`, `minimal_root`, `backend_override` y `writable_marker`.
+3. **Separación.** La construcción de perfiles experimentales vive en un módulo aparte (`trial_bwrap_experiments`) que el runner no importa. El constructor de producción rechaza cualquier perfil no `production`, y el lanzador comprueba el perfil antes de ejecutar. Habrá tests que demuestren que `claude_trials.py` no importa el módulo experimental ni construye argv de Bubblewrap; que la API de producción rechaza variantes, argumentos desconocidos, extensiones duplicadas o incompatibles, destinos fuera de lista y specs incompletas; y que una spec experimental cambia el digest y no la acepta el constructor de producción.
+4. **Fail-closed.** Una extensión desconocida, una combinación incompatible (por ejemplo `minimal_root` con fixture en /atlas), un FD del filtro ausente o un host no x86_64 producen un error antes de lanzar, nunca un argv parcial.
+5. **Adaptadores de lanzamiento.** `run(boundary, payload)` para probes de ejecución única (con `launch_fds` obligatorio) y una versión de `_capture_fixed` que recibe Boundary y extensiones para lifecycle y sus derivados. La semántica de cancelación por pidfd no cambia.
+6. **Informes.** Los probes migrados añaden `launcher_profile` y `launcher_digest`; `schema_version` sube solo donde cambia la forma del informe.
+
+## 6. Decisiones arquitectónicas que necesitan aprobación
+
+- **D1.** Los grupos 4 y 5 se modelan como perfiles experimentales declarados (diseño 5.2) en lugar de forzarse a la base. Recomendado.
+- **D2.** Ruptura de API: `Boundary(args)` deja de aceptar argv libre y todo pasa por `LaunchSpec`. Recomendado: es lo que cierra el bypass (riesgo 3).
+- **D3.** startup queda fuera del contrato como requisito previo, y se añade un check aparte de arranque por Boundary. Recomendado.
+- **D4.** Se acepta que en hosts no x86_64 los probes migrados den not_verified. Recomendado: es fail-closed.
+- **D5.** Los señuelos tapados por /tmp (riesgo 8) quedan fuera de 9b y se registran como hueco. Recomendado: arreglarlos cambia probes, no el lanzador.
+- **D6.** En descendants, el relé se inserta después de BOOTSTRAP, de modo que los procesos intermedios también tienen los FD cerrados. Recomendado; cambia lo que ven los intermedios y se documentará como cambio de significado.
+
+## 7. Criterios de aceptación
+
+Globales:
+- Ningún script fuera del módulo del lanzador construye argv de Bubblewrap (test estático sobre `scripts/`), salvo startup.
+- Cada probe migrado conserva exactamente el mismo conjunto de checks. Su valor se compara con el de antes de migrar sobre el mismo host (ejecución diferencial con una copia del commit base en un directorio temporal) y con sus controles negativos. Que ambos terminen en observed_success no basta.
+- Cada cambio de significado aceptado figura en este documento y en ISOLATION.md con su justificación.
+- Suite completa, `scripts/skills.py validate` y `scripts/acceptance.py` tras cada subfase; sin procesos residuales.
+- Sin push, sin ejecución de Claude, sin habilitar ejecución real. execution_allowed y boundary_verified siguen false.
+
+Por subfase:
+- **9b.1** Contrato escrito (spec, perfiles, extensiones e incompatibilidades) y tests de rechazo en rojo.
+- **9b.2** Implementación con tests unitarios en verde; boundary, host_decoys, inherited_fds y seccomp migrados sin cambios de valores.
+- **9b.3** Grupo 2 migrado con comparación diferencial por check.
+- **9b.4** Grupos 3, 4 y 5 migrados o declarados, cada uno con su perfil justificado y comparación diferencial.
+- **9b.5** Todos los controles negativos expresados como perfiles experimentales, más los controles de doble causa del riesgo 2.
+- **9b.6** Verificación independiente de equivalencia semántica (riesgos 1 y 3) y regresiones.
+- **9b.7** ISOLATION.md y este documento consolidados; evidencias históricas intactas con su procedencia.
+
+## 8. Tarea independiente T8 — SIGTERM en el runner real (I11)
+
+Estado actual (`scripts/claude_trials.py`): ningún manejador de SIGTERM. Sin `max_calls`, `subprocess.run` no usa sesión propia ni mata el grupo; con `max_calls`, `trial_resources.supervise` usa `start_new_session` y `killpg` y captura KeyboardInterrupt. `main` escribe un checkpoint incomplete ante cualquier BaseException, pero un SIGTERM por defecto mata el proceso sin pasar por ahí. El preflight (`--help` y `--version`) se ejecuta fuera de cualquier frontera. Plan: instalar en el punto de entrada del runner un manejador de SIGTERM que siga el camino de KeyboardInterrupt; probarlo con señales reales contra un sustituto sintético del ejecutable de Claude (nunca Claude), en los dos caminos (con y sin `max_calls`): proceso hijo terminado, checkpoint incomplete y código de salida. I11 no se considera cerrado hasta tener esa evidencia y la del código compartido.

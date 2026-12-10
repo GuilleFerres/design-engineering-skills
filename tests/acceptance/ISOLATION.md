@@ -334,3 +334,16 @@ Código compartido (`tests/test_trial_resources.py`, SharedSignalTests): un proc
 RED observado antes del cambio: 4 fallos en los 7 tests del runner (los tres casos de SIGTERM y el de SIGINT sin `--max-tool-calls`, por el descendiente superviviente); los controles negativos y SIGINT con `--max-tool-calls` ya pasaban. GREEN: 7/7 del runner y 22/22 de `test_trial_resources`.
 
 Alcance. Una sola señal mientras el runner espera al agente o al preflight. No se prueban una segunda señal durante la limpieza o el sellado, SIGHUP, SIGQUIT ni SIGKILL (que no admite limpieza). El preflight (`--help`, `--version`) sigue ejecutándose en el host con `check_output`, que solo mata al hijo directo. Tras una salida normal del agente no se mata el grupo, igual que antes. Solo Linux con pidfd. El sustituto es sintético: no se ha ejecutado Claude ni se ha habilitado la ejecución real. Esto cierra la parte de I11 del runner y del código compartido, no la frontera: las 15 capacidades siguen not_verified; execution_allowed y boundary_verified false.
+
+### Verificación independiente de I11 (commit 4cc7ce2)
+
+Un verificador independiente revisó 4cc7ce2 con señales reales y un `claude` sintético. Veredicto: S5 y S6 superados, sin bloqueos. Comparó la versión anterior y la nueva sin señales (agente con éxito, con fallo y con timeout, con y sin `--max-tool-calls`): mismos códigos de salida, misma salida y las mismas evidencias. Hallazgos no bloqueantes y su tratamiento:
+
+1. **Ctrl+C ya no deja que el agente vacíe su salida.** Sin `--max-tool-calls`, el agente recibía antes SIGINT y podía escribir un evento final. Ahora su grupo recibe SIGKILL directamente, igual que ya hacía `supervise`. Observado: antes `start\nfinal\n`, ahora `start\n`. Se acepta como consecuencia del diseño de sesión propia y se documenta en CLAUDE-CODE.md. Un periodo de gracia antes del SIGKILL queda como posible mejora, no implementada.
+2. **Ventana de huérfano entre `Popen` y la limpieza.** Era la misma que tenía `subprocess.run` en la versión anterior, pero se corrigió: `run_group` registra el proceso antes de crearlo y mata su grupo ante cualquier interrupción que llegue durante o después de su creación. Se añadió un test real que interrumpe justo al terminar `Popen`; con el código anterior dejaba vivos hijo y descendiente, y ahora no deja ninguno. Ventana residual: el instante entre el fork y el momento en que `Popen` guarda el pid.
+3. **Sello incomplete.** La documentación afirmaba de más; se corrigió. Una señal antes de reservar el ensayo, o mientras se escribe el checkpoint final, no deja sello incomplete.
+4. **Cambios menores.**
+   - `main()` debe ejecutarse en el hilo principal porque instala un manejador de señal. No se encontró ningún llamador afectado.
+   - Un SIGTERM fuera de la espera del agente termina ahora con KeyboardInterrupt no capturado (-2) en vez de -15.
+
+I11 sigue sin verificar para el contrato de aislamiento (las 15 capacidades siguen not_verified), y execution_allowed y boundary_verified siguen en false. Queda fuera de alcance: una segunda señal durante la limpieza o el sellado, SIGHUP y SIGQUIT, y el preflight, que mata solo a su hijo directo.

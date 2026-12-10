@@ -277,6 +277,30 @@ class SharedSignalTests(unittest.TestCase):
         out, err = proc.communicate(timeout=30)
         return proc.returncode, out, err, gone
 
+    def test_interruption_right_after_spawn_kills_the_group(self):
+        # Verifier finding (I11): an interruption delivered after Popen has
+        # spawned the child but before run_group's cleanup was armed left the
+        # whole tree orphaned. Simulate it at the latest point inside Popen.
+        scratch, pidfds = self.scratch, self.pidfds
+        real = r.subprocess.Popen
+
+        class LateInterrupt(real):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                end = time.monotonic() + 30
+                while not (scratch / "ready").exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                for name in ("child.pid", "descendant.pid"):
+                    pidfds.append(os.pidfd_open(int((scratch / name).read_text())))
+                raise KeyboardInterrupt
+
+        argv = [sys.executable, "-c", TREE, str(scratch)]
+        with patch.object(r.subprocess, "Popen", LateInterrupt), \
+                open(scratch / "out", "wb") as out, open(scratch / "err", "wb") as err:
+            with self.assertRaises(KeyboardInterrupt):
+                r.run_group(argv, str(scratch), dict(os.environ), b"p", out, err, 300)
+        self.assertEqual([exited(fd, 5) for fd in self.pidfds], [True, True])
+
     def assert_group_killed(self, helper, how):
         rc, out, err, gone = self.deliver(helper, how)
         self.assertEqual((rc, err), (0, ""), out)

@@ -131,17 +131,32 @@ def run_group(argv, cwd, env, prompt, stdout, stderr, timeout):
     group is killed and the exception is re-raised unchanged. Returns the exit code.
     """
     posix = os.name == "posix"
-    with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout,
-                          stderr=stderr, start_new_session=posix) as proc:
-        try:
-            proc.communicate(prompt, timeout=timeout)
-        except BaseException:
+    started = []
+
+    class Tracked(subprocess.Popen):
+        # Registered before spawning, so cleanup covers an interruption that
+        # lands after the fork but before Popen returns. Residual window: the
+        # instant between fork and Popen storing its pid.
+        def __init__(self, *args, **kwargs):
+            started.append(self)
+            super().__init__(*args, **kwargs)
+
+    try:
+        proc = Tracked(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout,
+                       stderr=stderr, start_new_session=posix)
+        proc.communicate(prompt, timeout=timeout)
+    except BaseException:
+        for spawned in started:
+            if getattr(spawned, "pid", None) is None:
+                continue
             if posix:
-                kill_group(proc)
+                kill_group(spawned)
             else:
-                proc.kill()
-            proc.wait()
-            raise
+                spawned.kill()
+            spawned.wait()
+            if spawned.stdin and not spawned.stdin.closed:
+                spawned.stdin.close()
+        raise
     return proc.returncode
 
 

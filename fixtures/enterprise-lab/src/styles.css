@@ -1,0 +1,24 @@
+@import "tailwindcss";
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+}
+:root { --background:#f5f7fa; --foreground:#172033; --card:#fff; --border:#d4dce6; --primary:#2455a4; --primary-foreground:#fff; font-family:Arial,sans-serif; }
+[data-theme=dark] { --background:#131b29; --foreground:#e9eef8; --card:#202b3c; --border:#46536a; --primary:#a9c5ff; --primary-foreground:#14233b; }
+body { margin:0; }
+.lab { min-height:100vh; background:var(--background); color:var(--foreground); }
+.shell { display:flex; align-items:stretch; }
+.sidebar { width:220px; flex:none; padding:16px; border-right:1px solid var(--border); }
+.sidebar.closed { width:64px; }
+.workspace { flex:1; padding:24px; }
+.metric-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+.customer-table { width:100%; min-width:850px; border-collapse:collapse; }
+.customer-table th,.customer-table td { padding:10px; text-align:left; border-bottom:1px solid var(--border); }
+.fixture-muted { color:#b5bcc6; font-size:12px; }
+.fixture-icon { width:18px;height:18px;border:0;background:#e6eaf0;color:#526174;cursor:pointer; }
+.legacy-action { background:#2455a4;color:white;border-radius:4px;padding:8px 12px; }
+@media(max-width:600px){ .metric-grid{grid-template-columns:1fr;} .workspace{padding:12px;} }

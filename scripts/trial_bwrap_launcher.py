@@ -1,0 +1,674 @@
+"""B01.4 9b: single Bubblewrap launcher contract and policy (LAUNCHER.md 9).
+
+A Boundary is built only from a validated LaunchSpec, never from free
+argv. The production entry point accepts a sealed fixture and an optional
+--info-fd and nothing else; it always applies the full base (namespaces,
+--disable-userns, --cap-drop ALL, seccomp, sealed copy, descriptor-closing
+bootstrap). Experimental variants form a closed set of typed values and are
+reachable only through trial_bwrap_experiments, which the real runner never
+imports. Unknown, duplicated, incompatible or incomplete specs are refused
+before any argv exists. This is an interface separation checked by tests,
+not a security boundary against hostile code in this repository.
+
+Reports record which launches happened (9b.7): python() and runtime() build
+the argv each probe launches right away, so inside recording() they append
+the profile and digest of the Boundary that built it. That is the Boundary
+actually executed even when a wrapper swaps it (descendants relays argv from
+a Relay boundary while passing the original descriptors). The record is a
+passive copy; it never feeds back into argv, descriptors or digest.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass
+import fcntl
+import functools
+import hashlib
+import json
+import os
+
+import trial_bwrap_anchor as anchor
+import trial_bwrap_anchor_mount as anchored
+import trial_bwrap_probe as startup
+import trial_bwrap_sealed_copy as sealed_copy
+import trial_bwrap_seccomp as seccomp
+
+SEALED_TARGETS = ("/atlas", "/immutable")
+ANCHOR_TARGETS = ("/atlas", "/runtime")
+BIND_MODES = {"ro": "--ro-bind", "rw": "--bind", "dev": "--dev-bind"}
+NAMESPACES = ("--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session")
+USERNS_RESTRICTION = ("--unshare-user", "--disable-userns")
+PYTHON = "/usr/bin/python3"
+# Mount kinds a B01.3b plan may contain (trial_bwrap_mounts.build_plan).
+PLAN_KINDS = ("ro-bind", "tmpfs", "dir", "proc", "dev")
+RUNTIME = "/runtime"
+MIN_FD = 3
+MAX_RELAY_DEPTH = 2
+MIN_JUSTIFICATION = 10
+# I07 relay (Relay variant): at depth 0 it execs the payload; otherwise it
+# starts another relay one level down with every descriptor it holds and
+# forwards the exit status. It reads its own code from /proc/self/cmdline,
+# where it is argv[4] after the bootstrap's exec ("python3 -I -B -c RELAY").
+RELAY = r'''
+import os, subprocess, sys
+depth, code, args = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+if depth == 0:
+    os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", "-B", "-c", code, *args])
+relay = open("/proc/self/cmdline", "rb").read().split(b"\0")[4].decode()
+# close_fds=False: the descendant inherits everything this process holds.
+result = subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", relay, str(depth - 1), code, *args],
+                        close_fds=False)
+sys.exit(result.returncode)
+'''
+
+
+def _fd(value):
+    if type(value) is not int or value < MIN_FD:
+        raise ValueError("Invalid descriptor")
+    return value
+
+
+def _relative(value):
+    if (type(value) is not str or not value or value.startswith(("/", "-"))
+            or "\0" in value or "\n" in value
+            or any(part in ("", ".", "..") for part in value.split("/"))):
+        raise ValueError("Invalid fixture path")
+    return value
+
+
+def _absolute(value):
+    if (type(value) is not str or not value.startswith("/") or "\0" in value
+            or "\n" in value or os.path.normpath(value) != value):
+        raise ValueError("Invalid absolute path")
+    return value
+
+
+# --- Fixture --------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SealedFixture:
+    directories: tuple
+    sealed: tuple  # sorted ((path, fd), ...)
+    target: str
+    executables: frozenset
+
+    def __post_init__(self):
+        if type(self.directories) is not tuple or type(self.sealed) is not tuple:
+            raise ValueError("Invalid sealed fixture")
+        for path in self.directories:
+            _relative(path)
+        paths = [entry[0] for entry in self.sealed]
+        fds = [entry[1] for entry in self.sealed]
+        for entry in self.sealed:
+            if type(entry) is not tuple or len(entry) != 2:
+                raise ValueError("Invalid sealed fixture")
+            _relative(entry[0])
+            _fd(entry[1])
+        if len(set(paths)) != len(paths) or len(set(fds)) != len(fds) \
+                or set(paths) & set(self.directories):
+            raise ValueError("Duplicate fixture entry or descriptor")
+        if self.target not in SEALED_TARGETS:
+            raise ValueError("Sealed target outside the closed list")
+        if type(self.executables) is not frozenset or not self.executables <= set(paths):
+            raise ValueError("Executables must be sealed fixture files")
+
+    def descriptors(self):
+        return tuple(fd for _, fd in self.sealed)
+
+
+@contextmanager
+def synthetic_fixture(root, files):
+    """Create a private synthetic fixture at root, inspect it and seal it.
+
+    For probes whose property does not involve the fixture: the production
+    base always mounts one. Yields a SealedFixture; descriptors close after.
+    """
+    sealed_copy.private_fixture(root, files)
+    with anchor.anchor(str(root)) as (fd, baseline), \
+            sealed_copy.staged(fd, baseline) as (directories, sealed):
+        yield sealed_fixture(directories, sealed)
+
+
+def sealed_fixture(directories, sealed, target="/atlas", executables=frozenset()):
+    """sealed: {relative path: sealed memfd} as staged by trial_bwrap_sealed_copy."""
+    if type(sealed) is not dict:
+        raise ValueError("Invalid sealed fixture")
+    try:
+        directories = tuple(sorted(directories))
+    except TypeError:
+        raise ValueError("Invalid sealed fixture") from None
+    for path in sealed:
+        _relative(path)
+    return SealedFixture(directories, tuple(sorted(sealed.items())), target, executables)
+
+
+# --- Experimental variants (closed set) ------------------------------------
+
+class _Flag:
+    """A variant without parameters."""
+    def __eq__(self, other):
+        return type(other) is type(self)
+
+    def __hash__(self):
+        return hash(type(self).__name__)
+
+    def __repr__(self):
+        return type(self).__name__ + "()"
+
+
+class ShareNet(_Flag):
+    """Network namespace shared with the host (network negative controls)."""
+    name = "share_net"
+
+
+class NoSeccomp(_Flag):
+    """No seccomp filter (attribution controls of the filter)."""
+    name = "no_seccomp"
+
+
+class NoBootstrap(_Flag):
+    """Payload executed without the descriptor-closing bootstrap."""
+    name = "no_bootstrap"
+
+
+class NoUsernsRestriction(_Flag):
+    """Without --unshare-user/--disable-userns (nested userns control, I13)."""
+    name = "no_userns_restriction"
+
+
+class NoRemountRo(_Flag):
+    """Sealed fixture without the final --remount-ro (modification detector control)."""
+    name = "no_remount_ro"
+
+
+class AsPid1(_Flag):
+    """Workload as PID 1 (--as-pid-1), survives supervisor death (I11 control)."""
+    name = "as_pid_1"
+
+
+@dataclass(frozen=True)
+class HostBind:
+    """Experimental only, so it may shadow base points (that is its purpose)."""
+    source: str
+    dest: str
+    mode: str
+
+    def __post_init__(self):
+        _absolute(self.source)
+        _absolute(self.dest)
+        if self.mode not in BIND_MODES or self.dest == "/":
+            raise ValueError("Invalid host bind")
+
+    def args(self):
+        return [BIND_MODES[self.mode], self.source, self.dest]
+
+
+@dataclass(frozen=True)
+class HostBinds:
+    """Host paths bound into the sandbox (bind mount and broad-mount probes)."""
+    binds: tuple
+    name = "host_binds"
+
+    def __post_init__(self):
+        if type(self.binds) is not tuple or not self.binds \
+                or any(type(bind) is not HostBind for bind in self.binds):
+            raise ValueError("Invalid host binds")
+        dests = [bind.dest for bind in self.binds]
+        if len(set(dests)) != len(dests):
+            raise ValueError("Duplicate host bind destination")
+
+
+@dataclass(frozen=True)
+class ExtraTmpfs:
+    """A tmpfs at a point outside the mount policy (assessor control, I14)."""
+    dest: str
+    name = "extra_tmpfs"
+
+    def __post_init__(self):
+        _absolute(self.dest)
+        if self.dest == "/":
+            raise ValueError("Invalid tmpfs destination")
+
+
+@dataclass(frozen=True)
+class SealedFileOverride:
+    """One sealed file replaced by a host file bind (assessor control, I14)."""
+    path: str
+    source: str
+    name = "sealed_file_override"
+
+    def __post_init__(self):
+        _relative(self.path)
+        _absolute(self.source)
+
+
+@dataclass(frozen=True)
+class RoBindFixture:
+    """Live read-only bind of a host fixture instead of the sealed copy."""
+    source: str
+    name = "ro_bind_fixture"
+    replaces_fixture = True
+
+    def __post_init__(self):
+        _absolute(self.source)
+
+
+@dataclass(frozen=True)
+class AnchoredSource:
+    """Bind of /proc/self/fd/N (anchored host directory) instead of the copy."""
+    fd: int
+    target: str
+    name = "anchored_source"
+    replaces_fixture = True
+
+    def __post_init__(self):
+        _fd(self.fd)
+        if self.target not in ANCHOR_TARGETS:
+            raise ValueError("Anchored target outside the closed list")
+
+    def descriptors(self):
+        return (self.fd,)
+
+
+@dataclass(frozen=True)
+class MountPlanSource:
+    """B01.3b IsolationConfig mount plan instead of the sealed copy."""
+    plan: object
+    name = "mount_plan"
+    replaces_fixture = True
+
+    def __post_init__(self):
+        import trial_bwrap_mounts as mounts
+        if type(self.plan) is not mounts.MountPlan:
+            raise ValueError("Invalid mount plan")
+
+
+@dataclass(frozen=True)
+class MinimalRoot:
+    """Only /runtime from an anchored descriptor: no /usr, /lib, /proc, /dev, /tmp."""
+    fd: int
+    name = "minimal_root"
+    replaces_fixture = True
+
+    def __post_init__(self):
+        _fd(self.fd)
+
+    def descriptors(self):
+        return (self.fd,)
+
+
+@dataclass(frozen=True)
+class BackendOverride:
+    """Another launcher executable (I10 fail-closed scenarios)."""
+    path: str
+    name = "backend_override"
+
+    def __post_init__(self):
+        _absolute(self.path)
+
+
+@dataclass(frozen=True)
+class WritableMarker:
+    """Writable host file bound at /marker (I10 control)."""
+    source: str
+    name = "writable_marker"
+
+    def __post_init__(self):
+        _absolute(self.source)
+
+
+@dataclass(frozen=True)
+class LeakedFds:
+    """Extra descriptors passed on purpose, as a buggy supervisor would (I09)."""
+    fds: tuple
+    name = "leaked_fds"
+
+    def __post_init__(self):
+        if type(self.fds) is not tuple or not self.fds:
+            raise ValueError("Invalid leaked descriptors")
+        for fd in self.fds:
+            _fd(fd)
+        if len(set(self.fds)) != len(self.fds):
+            raise ValueError("Duplicate leaked descriptor")
+
+    def descriptors(self):
+        return self.fds
+
+
+@dataclass(frozen=True)
+class Relay:
+    """Payload relayed through 1 or 2 descendants after the bootstrap (I07)."""
+    depth: int
+    name = "relay"
+
+    def __post_init__(self):
+        if type(self.depth) is not int or not 1 <= self.depth <= MAX_RELAY_DEPTH:
+            raise ValueError("Invalid relay depth")
+
+
+VARIANTS = (ShareNet, NoSeccomp, NoBootstrap, NoUsernsRestriction, AsPid1, HostBinds,
+            ExtraTmpfs, SealedFileOverride, RoBindFixture, AnchoredSource, MountPlanSource,
+            MinimalRoot, BackendOverride, WritableMarker, LeakedFds, Relay, NoRemountRo)
+# MinimalRoot executes a static binary directly: nothing else may change,
+# except the filter attribution control and one extra mount point, which the
+# root inventory negative control of active_runtime needs (9b.4).
+MINIMAL_ROOT_ALLOWED = (MinimalRoot, NoSeccomp, ExtraTmpfs)
+
+
+# --- Spec and Boundary -----------------------------------------------------
+
+@dataclass(frozen=True)
+class LaunchSpec:
+    fixture: SealedFixture | None
+    info_fd: int | None = None
+    variants: tuple = ()
+
+    def __post_init__(self):
+        if self.fixture is not None and type(self.fixture) is not SealedFixture:
+            raise ValueError("Invalid fixture")
+        if self.info_fd is not None:
+            _fd(self.info_fd)
+        if type(self.variants) is not tuple or any(type(v) not in VARIANTS for v in self.variants):
+            raise ValueError("Unknown variant")
+        kinds = [type(v) for v in self.variants]
+        if len(set(kinds)) != len(kinds):
+            raise ValueError("Duplicate variant")
+        sources = sum(1 for v in self.variants if getattr(v, "replaces_fixture", False))
+        if sources + (self.fixture is not None) != 1:
+            raise ValueError("Exactly one fixture source required")
+        if MinimalRoot in kinds and not set(kinds) <= set(MINIMAL_ROOT_ALLOWED):
+            raise ValueError("Minimal root is incompatible with other variants")
+        fds = list(self.descriptors())
+        if len(set(fds)) != len(fds):
+            raise ValueError("Descriptor used twice")
+        if self.variant(NoRemountRo) is not None and self.fixture is None:
+            raise ValueError("NoRemountRo needs a sealed fixture")
+        override = self.variant(SealedFileOverride)
+        if override is not None and (self.fixture is None
+                                     or override.path not in dict(self.fixture.sealed)):
+            raise ValueError("Override names no sealed fixture file")
+
+    def variant(self, kind):
+        for variant in self.variants:
+            if type(variant) is kind:
+                return variant
+        return None
+
+    def descriptors(self):
+        found = list(self.fixture.descriptors()) if self.fixture is not None else []
+        if self.info_fd is not None:
+            found.append(self.info_fd)
+        for variant in self.variants:
+            if hasattr(variant, "descriptors"):
+                found.extend(variant.descriptors())
+        return tuple(found)
+
+    @property
+    def profile(self):
+        if not self.variants:
+            return "production"
+        return "experimental:" + "+".join(sorted(v.name for v in self.variants))
+
+
+_GATE = object()
+
+
+class Boundary:
+    """Immutable; created only by production() or trial_bwrap_experiments."""
+    __slots__ = ("spec", "justification")
+
+    def __init__(self, spec, *, _gate, justification=None):
+        if _gate is not _GATE:
+            raise PermissionError("Boundary is built only through the launcher")
+        if type(spec) is not LaunchSpec:
+            raise ValueError("Invalid launch spec")
+        object.__setattr__(self, "spec", spec)
+        object.__setattr__(self, "justification", justification)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("Boundary is immutable")
+
+    def __delattr__(self, name):
+        raise AttributeError("Boundary is immutable")
+
+    @property
+    def profile(self):
+        return self.spec.profile
+
+    @property
+    def seccomp_applied(self):
+        return self.spec.variant(NoSeccomp) is None
+
+    @property
+    def args(self):
+        """Every Bubblewrap argument before "--", derived from the spec only."""
+        return tuple(_derive(self.spec))
+
+    def digest(self):
+        # The seccomp program travels by descriptor, so hash its bytes too.
+        program = seccomp.digest() if self.seccomp_applied else None
+        return hashlib.sha256(json.dumps([self.profile, list(self.args), program]).encode()).hexdigest()
+
+    def pass_fds(self):
+        """Descriptors the launch must pass; rewinds the filter Bubblewrap reads."""
+        if self.spec.fixture is not None:
+            _check_sealed(self.spec.fixture)
+        fds = self.spec.descriptors()
+        return fds + ((seccomp.rewind(),) if self.seccomp_applied else ())
+
+    def python(self, code, *args):
+        """Full argv running Python code, behind the closing bootstrap.
+
+        With Relay(depth), the relay runs after the bootstrap (D6), so every
+        intermediate process also starts with descriptors above 2 closed.
+        """
+        if self.spec.variant(MinimalRoot) is not None:
+            raise ValueError("Minimal root has no Python runtime")
+        if any(type(arg) is not str for arg in (code, *args)):
+            raise ValueError("Payload arguments must be strings")
+        start = [] if self.spec.variant(NoBootstrap) is not None else [anchored.BOOTSTRAP]
+        relay = self.spec.variant(Relay)
+        if relay is not None:
+            start += [RELAY, str(relay.depth)]
+        return self._launched(list(self.args) + ["--", PYTHON, "-I", "-B", "-c", *start, code, *args])
+
+    def runtime(self, path):
+        """Full argv executing a static binary from the minimal root."""
+        if self.spec.variant(MinimalRoot) is None:
+            raise ValueError("Only the minimal root executes runtime binaries")
+        _absolute(path)
+        if not path.startswith(RUNTIME + "/"):
+            raise ValueError("Runtime binary outside /runtime")
+        return self._launched(list(self.args) + ["--", path])
+
+    def _launched(self, argv):
+        """Every probe launches the argv it builds at once: record it (9b.7)."""
+        if _RECORDERS:
+            _record({"profile": self.profile, "digest": self.digest()})
+        return argv
+
+
+# --- Launch record (9b.7) --------------------------------------------------
+# Each active recording() is an (entries, state) pair; empty outside them.
+_RECORDERS = []
+_HEX = frozenset("0123456789abcdef")
+
+
+def _record(entry):
+    for entries, _ in _RECORDERS:
+        if entry not in entries:
+            entries.append(dict(entry))
+
+
+@contextmanager
+def _recorder():
+    pair = ([], {})
+    _RECORDERS.append(pair)
+    try:
+        yield pair
+    finally:
+        for index, active in enumerate(_RECORDERS):
+            if active is pair:
+                del _RECORDERS[index]
+                break
+
+
+@contextmanager
+def recording():
+    """Yields the list of {"profile", "digest"} launched inside the block.
+
+    Identical pairs appear once, in first-seen order; nested recordings all
+    see the launch. Outside any recording nothing is kept.
+    """
+    with _recorder() as (entries, _):
+        yield entries
+
+
+def _valid_profile(profile):
+    if profile == "production":
+        return True
+    if type(profile) is not str or not profile.startswith("experimental:"):
+        return False
+    names = profile[len("experimental:"):].split("+")
+    known = {kind.name for kind in VARIANTS}
+    return names == sorted(set(names)) and set(names) <= known
+
+
+def adopt(entries):
+    """Merge launches a child process recorded and printed to its parent.
+
+    Only well-formed {"profile", "digest"} pairs with a closed profile name
+    are accepted; anything else raises before any entry is recorded.
+    """
+    if type(entries) is not list:
+        raise ValueError("Invalid launch record")
+    for entry in entries:
+        if (type(entry) is not dict or set(entry) != {"profile", "digest"}
+                or not _valid_profile(entry["profile"]) or type(entry["digest"]) is not str
+                or len(entry["digest"]) != 64 or not set(entry["digest"]) <= _HEX):
+            raise ValueError("Invalid launch record")
+    for entry in entries:
+        _record(entry)
+
+
+def unavailable(reason):
+    """A child launched but its record could not be read: the report says so."""
+    if type(reason) is not str or not reason:
+        raise ValueError("Invalid reason")
+    for _, state in _RECORDERS:
+        state.setdefault("unavailable", reason)
+
+
+def reports_launches(probe):
+    """Adds "launches" (or null plus "launches_unavailable") to a probe report."""
+    @functools.wraps(probe)
+    def wrapper(*args, **kwargs):
+        with _recorder() as (entries, state):
+            report = probe(*args, **kwargs)
+        if "unavailable" in state:
+            report.update(launches=None, launches_unavailable=state["unavailable"])
+        else:
+            report["launches"] = entries
+        return report
+    return wrapper
+
+
+def _fixture_args(spec):
+    if spec.fixture is not None:
+        fixture = spec.fixture
+        args = sealed_copy.mount_args(list(fixture.directories), dict(fixture.sealed),
+                                      fixture.target, fixture.executables)
+        # The sealed copy must end read-only; never trust the helper blindly.
+        if args[-2:] != ["--remount-ro", fixture.target]:
+            raise ValueError("Sealed fixture arguments must end read-only")
+        if spec.variant(NoRemountRo) is not None:
+            args = args[:-2]
+        override = spec.variant(SealedFileOverride)
+        if override is not None:
+            # Replace exactly the "--perms MODE --ro-bind-data|--file FD DEST" group.
+            dest = f"{fixture.target}/{override.path}"
+            at = args.index(dest)
+            args = args[:at-4] + ["--ro-bind", override.source, dest] + args[at+1:]
+        return args
+    for kind, make in ((RoBindFixture, lambda v: ["--ro-bind", v.source, "/atlas"]),
+                       (AnchoredSource, lambda v: ["--ro-bind", f"/proc/self/fd/{v.fd}", v.target])):
+        variant = spec.variant(kind)
+        if variant is not None:
+            return make(variant)
+    raise ValueError("No fixture source")
+
+
+def _check_sealed(fixture):
+    """Every fixture descriptor handed to a launch is a fully sealed memfd."""
+    for _, fd in fixture.sealed:
+        try:
+            seals = fcntl.fcntl(fd, fcntl.F_GET_SEALS)
+        except OSError:
+            raise ValueError("Fixture descriptor is not a sealed memfd") from None
+        if seals & sealed_copy.SEALS != sealed_copy.SEALS:
+            raise ValueError("Fixture descriptor is not fully sealed")
+
+
+def _derive(spec):
+    base = startup.probe_command()[:-3]
+    if base[1:1+len(NAMESPACES)] != list(NAMESPACES):
+        raise ValueError("Startup command no longer matches the launcher base")
+    minimal, plan = spec.variant(MinimalRoot), spec.variant(MountPlanSource)
+    if minimal is not None:
+        args = [base[0], *NAMESPACES, "--cap-drop", "ALL",
+                "--ro-bind", f"/proc/self/fd/{minimal.fd}", RUNTIME, "--clearenv", "--chdir", "/"]
+    elif plan is not None:
+        args = [base[0], *NAMESPACES, "--cap-drop", "ALL", "--clearenv"]
+        for kind, source, dest in plan.plan.mounts:
+            if kind not in PLAN_KINDS:
+                raise ValueError("Mount plan kind outside the closed list")
+            args += ["--" + kind, source, dest] if source is not None else ["--" + kind, dest]
+        args += ["--chdir", "/"]
+    else:
+        args = base + ["--cap-drop", "ALL"] + _fixture_args(spec)
+    if spec.variant(NoUsernsRestriction) is not None:
+        args = [arg for arg in args if arg not in USERNS_RESTRICTION]
+    if spec.variant(NoSeccomp) is None:
+        args += ["--seccomp", str(seccomp.filter_fd())]
+    if spec.info_fd is not None:
+        args += ["--info-fd", str(spec.info_fd)]
+    if spec.variant(ShareNet) is not None:
+        args.append("--share-net")
+    if spec.variant(AsPid1) is not None:
+        args.append("--as-pid-1")
+    binds = spec.variant(HostBinds)
+    if binds is not None:
+        for bind in binds.binds:
+            args += bind.args()
+    tmpfs = spec.variant(ExtraTmpfs)
+    if tmpfs is not None:
+        args += ["--tmpfs", tmpfs.dest]
+    marker = spec.variant(WritableMarker)
+    if marker is not None:
+        args += ["--bind", marker.source, "/marker"]
+    backend = spec.variant(BackendOverride)
+    if backend is not None:
+        args[0] = backend.path
+    if "--" in args or any(type(arg) is not str for arg in args):
+        raise ValueError("Invalid derived arguments")
+    return args
+
+
+def production(*, fixture, info_fd=None):
+    """The only entry point for the real runner: full base, no variants."""
+    if type(fixture) is not SealedFixture:
+        raise ValueError("Production requires a sealed fixture")
+    return Boundary(LaunchSpec(fixture, info_fd), _gate=_GATE)
+
+
+def _experimental(spec, justification):
+    """Used only by trial_bwrap_experiments."""
+    if type(spec) is not LaunchSpec or not spec.variants:
+        raise ValueError("Experimental boundaries need at least one variant")
+    if type(justification) is not str or len(justification.strip()) < MIN_JUSTIFICATION:
+        raise ValueError("Experimental boundaries need a justification")
+    return Boundary(spec, _gate=_GATE, justification=justification)
+
+
+def require_production(boundary):
+    if type(boundary) is not Boundary or boundary.profile != "production":
+        raise PermissionError("Only production boundaries may be launched here")
+    return boundary

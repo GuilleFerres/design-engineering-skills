@@ -20,6 +20,7 @@ import tempfile
 
 import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
+import trial_bwrap_experiments as experiments
 import trial_bwrap_boundary as boundary_probe
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
@@ -82,10 +83,17 @@ def empty_report():
             "boundary_verified": False, "execution_allowed": False}
 
 
-def command(boundary, args, bootstrap):
-    prefix = [anchored.BOOTSTRAP] if bootstrap else []
-    return list(boundary.args) + ["--", "/usr/bin/python3", "-I", "-B", "-c", *prefix,
-                                  PAYLOAD, *args]
+def leaking_boundary(directories, sealed, leaked, bootstrap):
+    """Production base plus descriptors leaked on purpose (a supervisor bug)."""
+    variants = [experiments.LeakedFds(tuple(leaked))]
+    if not bootstrap:
+        variants.append(experiments.NoBootstrap())
+    return boundary_probe.variant_of(directories, sealed, variants,
+                                     "I09: leaked descriptors must be unusable behind the bootstrap")
+
+
+def command(boundary, args):
+    return boundary.python(PAYLOAD, *args)
 
 
 def decode(returncode, stdout, stderr):
@@ -132,11 +140,11 @@ def run(base, bootstrap):
                 for name, fd in leaked.items()}
         with anchor.anchor(str(root)) as (fd, baseline), \
                 sealed_copy.staged(fd, baseline) as (directories, sealed):
-            boundary = boundary_probe.build_boundary(directories, sealed)
+            boundary = leaking_boundary(directories, sealed, leaked.values(), bootstrap)
             result = subprocess.run(
-                command(boundary, [json.dumps(spec), token], bootstrap),
+                command(boundary, [json.dumps(spec), token]),
                 cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                capture_output=True, pass_fds=boundary_probe.launch_fds(boundary, (*sealed.values(), *leaked.values())),
+                capture_output=True, pass_fds=boundary.pass_fds(),
                 close_fds=True, timeout=20, check=False)
         data = decode(result.returncode, result.stdout, result.stderr)
         expected = token.encode()

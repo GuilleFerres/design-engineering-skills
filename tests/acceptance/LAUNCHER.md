@@ -140,3 +140,36 @@ Decisiones D1-D6 aprobadas por el usuario el 2026-12-10. Implementación del con
 - `require_production` rechaza todo lo que no sea un Boundary de producción.
 
 Límite: es una separación de interfaz verificada por tests, no una frontera contra código hostil del propio repositorio (riesgo 4).
+
+## 10. Registro de subfases
+
+**9b.1** (f788053). Contrato y política, con 20 tests de rechazo. Rojo observado: ImportError del módulo inexistente.
+
+**9b.2**: implementación y migración del grupo 1.
+- `Boundary.args` se deriva solo de la spec y parte de `startup.probe_command()[:-3]`, verificado contra `NAMESPACES`. Por encima de esa base se aplican, en este orden: `--cap-drop ALL`, los montajes de la fixture, `--seccomp`, `--info-fd` y las variantes añadidas al final.
+- `digest()` cubre el perfil, el argv y los bytes del programa seccomp.
+- `pass_fds()` devuelve los descriptores de la spec más el filtro rebobinado.
+- `python()` lanza el payload a través de BOOTSTRAP, salvo con `NoBootstrap`.
+- `runtime()` solo funciona con `MinimalRoot` y bajo `/runtime/`.
+- Relay se rechaza hasta 9b.4.
+
+Ajustes al contrato de 9b.1:
+- `HostBind` usa `mode` (`ro`, `rw` o `dev`) en lugar de `writable`.
+- Las variantes experimentales pueden tapar puntos de la base (salvo `/`), porque los controles de I14 lo necesitan; por ejemplo, `/usr` escribible y `--dev-bind /dev/zero /dev/null`.
+- Hay dos variantes nuevas, `ExtraTmpfs` y `SealedFileOverride`. El conjunto cerrado pasa de 14 a 16 tipos.
+
+Un test fija que el argv de producción es exactamente el de la antigua `build_boundary`.
+
+Migrados boundary, host_decoys, inherited_fds y seccomp. Desaparecen `without_seccomp`, `launch_fds` y el `Boundary(args)` libre. Todos los controles negativos de esos probes y de sus tests son ahora variantes tipadas con justificación.
+
+`launch_main` compara primero el digest y después exige producción. Así, `changed_boundary_refused` sigue rechazándose por diferencia de digest, como antes. Un test nuevo cubre el rechazo por perfil experimental cuando el digest coincide.
+
+Comparación diferencial en este equipo, con la salida previa capturada antes de migrar:
+- boundary: 6/6. Mismos checks y valores, y la misma evaluación de preflight y principal. Solo cambia el digest publicado, que ahora incluye el perfil.
+- host_decoys: 9/9, idéntico.
+- inherited_fds: 10/10, idéntico.
+- seccomp: 54/54, idéntico.
+
+Suite: 476/476, OK.
+
+Observación de significado: en inherited_fds, la ejecución aislada usa ahora un perfil experimental (`leaked_fds`), porque filtrar descriptores no es una configuración de producción. Su argv es idéntico al de producción; solo cambian los descriptores pasados.

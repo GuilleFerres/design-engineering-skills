@@ -20,7 +20,6 @@ import sys
 import tempfile
 
 import trial_bwrap_anchor as anchor
-import trial_bwrap_anchor_mount as anchored
 import trial_bwrap_boundary as boundary_probe
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
@@ -119,9 +118,8 @@ def positive_control(decoys):
 
 
 def command(boundary, decoys):
-    return list(boundary.args) + ["--", "/usr/bin/python3", "-I", "-B", "-c", anchored.BOOTSTRAP,
-                                  PAYLOAD, str(decoys.home), str(decoys.decoy),
-                                  str(decoys.run_dir), str(decoys.socket_path)]
+    return boundary.python(PAYLOAD, str(decoys.home), str(decoys.decoy),
+                           str(decoys.run_dir), str(decoys.socket_path))
 
 
 def decode(result):
@@ -133,8 +131,8 @@ def decode(result):
     return checks
 
 
-def run(base, extra=()):
-    """extra: launcher arguments for negative controls only."""
+def run(base, variants=()):
+    """variants: typed experimental variants, for negative controls only."""
     root = base / "atlas"
     sealed_copy.private_fixture(root, {"fixture.txt": b"decoy fixture"})
     checks = {}
@@ -143,12 +141,14 @@ def run(base, extra=()):
         checks["positive_control_reached"] = positive_control(decoys)
         with anchor.anchor(str(root)) as (fd, baseline), \
                 sealed_copy.staged(fd, baseline) as (directories, sealed):
-            boundary = boundary_probe.build_boundary(directories, sealed)
-            if extra:
-                boundary = boundary_probe.Boundary(boundary.args + tuple(extra))
+            if variants:
+                boundary = boundary_probe.variant_of(
+                    directories, sealed, variants, "broad host mount control: decoys must become visible")
+            else:
+                boundary = boundary_probe.build_boundary(directories, sealed)
             result = subprocess.run(command(boundary, decoys), cwd="/", env={"LANG": "C"},
                                     stdin=subprocess.DEVNULL, capture_output=True,
-                                    pass_fds=boundary_probe.launch_fds(boundary, sealed.values()), close_fds=True,
+                                    pass_fds=boundary.pass_fds(), close_fds=True,
                                     timeout=20, check=False)
             checks.update(decode(result))
         checks["listener_received_nothing"] = not decoys.received()

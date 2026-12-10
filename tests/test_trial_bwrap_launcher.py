@@ -135,7 +135,7 @@ class ExperimentalContractTests(unittest.TestCase):
     def test_minimal_root_incompatibilities(self):
         minimal = V.MinimalRoot(11)
         self.assertEqual(experimental((minimal, V.NoSeccomp()), fixture=None).spec.fixture, None)
-        for other in (V.NoBootstrap(), V.Relay(1), V.HostBinds((V.HostBind("/srv", "/srv", False),)),
+        for other in (V.NoBootstrap(), V.Relay(1), V.HostBinds((V.HostBind("/srv", "/srv", "ro"),)),
                       V.WritableMarker("/tmp/des-marker"), V.ShareNet()):
             with self.subTest(other=other), self.assertRaises(ValueError):
                 experimental((minimal, other), fixture=None)
@@ -148,8 +148,10 @@ class ExperimentalContractTests(unittest.TestCase):
                lambda: V.LeakedFds(()), lambda: V.LeakedFds((7, 7)), lambda: V.LeakedFds((1,)),
                lambda: V.Relay(0), lambda: V.Relay(3), lambda: V.Relay(True),
                lambda: V.HostBinds(()), lambda: V.HostBinds((("/a", "/b", False),)),
-               lambda: V.HostBind("/a", "/", False), lambda: V.HostBind("/a", "/b", 1),
-               lambda: V.HostBind("/a", "/atlas", False), lambda: V.MountPlanSource(object()))
+               lambda: V.HostBind("/a", "/", "ro"), lambda: V.HostBind("/a", "/b", 1),
+               lambda: V.HostBind("/a", "/b", "rbind"), lambda: V.ExtraTmpfs("/"),
+               lambda: V.ExtraTmpfs("x"), lambda: V.SealedFileOverride("/abs", "/etc/hostname"),
+               lambda: V.SealedFileOverride("a.txt", "rel"), lambda: V.MountPlanSource(object()))
         for make in bad:
             with self.subTest(make=make), self.assertRaises(ValueError):
                 make()
@@ -168,6 +170,102 @@ class ExperimentalContractTests(unittest.TestCase):
         spec = experimental((V.NoSeccomp(),)).spec
         with self.assertRaises(ValueError):
             launcher.production(fixture=spec)
+
+
+@unittest.skipUnless(launcher.seccomp.supported(), "seccomp filter defined for x86_64 only")
+class DerivationTests(unittest.TestCase):
+    def setUp(self):
+        self.base = tuple(launcher.startup.probe_command()[:-3])
+        self.filter = ("--seccomp", str(launcher.seccomp.filter_fd()))
+        self.mounts = tuple(launcher.sealed_copy.mount_args(["sub"], {"a.txt": 5, "sub/b": 6}))
+
+    def delta(self, *variants, **changes):
+        changed = experimental(variants, **changes).args
+        reference = production().args
+        self.assertEqual(changed[:len(reference)], reference)
+        return changed[len(reference):]
+
+    def test_production_equals_the_previous_boundary(self):
+        # Pin: the old build_boundary produced exactly this argv.
+        self.assertEqual(production().args, self.base + ("--cap-drop", "ALL") + self.mounts + self.filter)
+        self.assertEqual(production(info_fd=9).args[-2:], ("--info-fd", "9"))
+
+    def test_each_appended_variant_adds_exactly_its_arguments(self):
+        self.assertEqual(self.delta(V.ShareNet()), ("--share-net",))
+        self.assertEqual(self.delta(V.AsPid1()), ("--as-pid-1",))
+        self.assertEqual(self.delta(V.ExtraTmpfs("/extra")), ("--tmpfs", "/extra"))
+        self.assertEqual(self.delta(V.WritableMarker("/tmp/m")), ("--bind", "/tmp/m", "/marker"))
+        self.assertEqual(self.delta(V.HostBinds((V.HostBind("/etc", "/tmp/leak", "ro"),
+                                                 V.HostBind("/usr", "/usr", "rw"),
+                                                 V.HostBind("/dev/zero", "/dev/null", "dev")))),
+                         ("--ro-bind", "/etc", "/tmp/leak", "--bind", "/usr", "/usr",
+                          "--dev-bind", "/dev/zero", "/dev/null"))
+        self.assertEqual(self.delta(V.LeakedFds((20,))), ())
+
+    def test_removing_variants(self):
+        reference = production().args
+        self.assertEqual(experimental((V.NoSeccomp(),)).args, reference[:-2])
+        self.assertEqual(experimental((V.NoUsernsRestriction(),)).args,
+                         tuple(a for a in reference if a not in ("--unshare-user", "--disable-userns")))
+        self.assertEqual(experimental((V.BackendOverride("/tmp/x/bwrap"),)).args,
+                         ("/tmp/x/bwrap",) + reference[1:])
+
+    def test_fixture_replacements(self):
+        ro = experimental((V.RoBindFixture("/tmp/f"),), fixture=None).args
+        self.assertEqual(ro, self.base + ("--cap-drop", "ALL", "--ro-bind", "/tmp/f", "/atlas") + self.filter)
+        anchored = experimental((V.AnchoredSource(11, "/atlas"),), fixture=None).args
+        self.assertIn("/proc/self/fd/11", anchored)
+        override = experimental((V.SealedFileOverride("a.txt", "/etc/hostname"),)).args
+        mounts = list(self.mounts)
+        at = mounts.index("/atlas/a.txt")
+        self.assertEqual(mounts[at-4:at], ["--perms", "0400", "--ro-bind-data", "5"])
+        expected = mounts[:at-4] + ["--ro-bind", "/etc/hostname", "/atlas/a.txt"] + mounts[at+1:]
+        self.assertEqual(override, self.base + ("--cap-drop", "ALL") + tuple(expected) + self.filter)
+
+    def test_minimal_root(self):
+        boundary = experimental((V.MinimalRoot(11),), fixture=None)
+        for absent in ("/usr", "/lib", "/lib64", "--proc", "--dev", "--tmpfs", "/atlas"):
+            self.assertNotIn(absent, boundary.args)
+        self.assertEqual(boundary.args[-2:], self.filter)
+        self.assertEqual(boundary.runtime("/runtime/bin/probe")[-2:], ["--", "/runtime/bin/probe"])
+        for path in ("/usr/bin/python3", "/runtime/../usr/bin/sh", "runtime/x"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                boundary.runtime(path)
+        with self.assertRaises(ValueError):
+            boundary.python("print(1)")
+        with self.assertRaises(ValueError):
+            production().runtime("/runtime/bin/probe")
+
+    def test_python_payload_goes_through_the_bootstrap(self):
+        argv = production().python("print(1)", "a")
+        tail = ["--", "/usr/bin/python3", "-I", "-B", "-c", launcher.anchored.BOOTSTRAP, "print(1)", "a"]
+        self.assertEqual(argv[-len(tail):], tail)
+        control = experimental((V.NoBootstrap(),)).python("print(1)", "a")
+        self.assertNotIn(launcher.anchored.BOOTSTRAP, control)
+        with self.assertRaises(ValueError):
+            production().python("print(1)", 3)
+        with self.assertRaises(ValueError):
+            experimental((V.Relay(1),)).python("print(1)")
+
+    def test_pass_fds(self):
+        fds = production(info_fd=9).pass_fds()
+        self.assertEqual(fds[:3], (5, 6, 9))
+        self.assertEqual(fds[3], launcher.seccomp.filter_fd())
+        self.assertEqual(experimental((V.NoSeccomp(), V.LeakedFds((20, 21)))).pass_fds(), (5, 6, 20, 21))
+
+    def test_digest(self):
+        self.assertEqual(production().digest(), production().digest())
+        digests = {production().digest(), production(info_fd=9).digest(),
+                   experimental((V.ShareNet(),)).digest(), experimental((V.NoSeccomp(),)).digest(),
+                   experimental((V.LeakedFds((20,)),)).digest()}
+        self.assertEqual(len(digests), 5)  # profile is covered even with identical argv
+        original = launcher.seccomp.program
+        try:
+            launcher.seccomp.program = lambda: b"\0" * 8
+            changed = production().digest()
+        finally:
+            launcher.seccomp.program = original
+        self.assertNotEqual(changed, production().digest())
 
 
 class SeparationTests(unittest.TestCase):
@@ -197,7 +295,7 @@ class SeparationTests(unittest.TestCase):
     def test_variants_are_a_closed_set(self):
         self.assertEqual({cls.__name__ for cls in launcher.VARIANTS}, {
             "ShareNet", "NoSeccomp", "NoBootstrap", "NoUsernsRestriction", "AsPid1",
-            "HostBinds", "RoBindFixture", "AnchoredSource", "MountPlanSource", "MinimalRoot",
+            "HostBinds", "ExtraTmpfs", "SealedFileOverride", "RoBindFixture", "AnchoredSource", "MountPlanSource", "MinimalRoot",
             "BackendOverride", "WritableMarker", "LeakedFds", "Relay"})
 
 

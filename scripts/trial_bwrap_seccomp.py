@@ -19,7 +19,6 @@ import sys
 import tempfile
 
 import trial_bwrap_anchor as anchor
-import trial_bwrap_anchor_mount as anchored
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
 
@@ -215,14 +214,14 @@ def observe(base):
     runs = []
     with anchor.anchor(str(root)) as (fd, baseline), \
             sealed_copy.staged(fd, baseline) as (directories, sealed):
+        import trial_bwrap_experiments as experiments
         boundary = boundary_probe.build_boundary(directories, sealed)
-        control = boundary_probe.Boundary(boundary_probe.without_seccomp(boundary.args))
+        control = boundary_probe.variant_of(directories, sealed, [experiments.NoSeccomp()],
+                                            "I09 attribution: the same calls without the filter")
         for launcher in (boundary, control):
-            argv = list(launcher.args) + ["--", "/usr/bin/python3", "-I", "-B", "-c",
-                                          anchored.BOOTSTRAP, PAYLOAD]
-            result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                                    capture_output=True, close_fds=True, timeout=20, check=False,
-                                    pass_fds=boundary_probe.launch_fds(launcher, sealed.values()))
+            result = subprocess.run(launcher.python(PAYLOAD), cwd="/", env={"LANG": "C"},
+                                    stdin=subprocess.DEVNULL, capture_output=True, close_fds=True,
+                                    timeout=20, check=False, pass_fds=launcher.pass_fds())
             runs.append(decode(result))
     return runs
 

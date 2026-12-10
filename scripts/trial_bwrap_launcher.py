@@ -11,12 +11,24 @@ before any argv exists. This is an interface separation checked by tests,
 not a security boundary against hostile code in this repository.
 """
 from dataclasses import dataclass
+import hashlib
+import json
 import os
+
+import trial_bwrap_anchor_mount as anchored
+import trial_bwrap_probe as startup
+import trial_bwrap_sealed_copy as sealed_copy
+import trial_bwrap_seccomp as seccomp
 
 SEALED_TARGETS = ("/atlas", "/immutable")
 ANCHOR_TARGETS = ("/atlas", "/runtime")
-# Destinations the base itself owns; host binds may not shadow them.
-BASE_POINTS = ("/", "/usr", "/lib", "/lib64", "/proc", "/dev", "/tmp") + SEALED_TARGETS + ("/runtime",)
+BIND_MODES = {"ro": "--ro-bind", "rw": "--bind", "dev": "--dev-bind"}
+NAMESPACES = ("--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session")
+USERNS_RESTRICTION = ("--unshare-user", "--disable-userns")
+PYTHON = "/usr/bin/python3"
+# Mount kinds a B01.3b plan may contain (trial_bwrap_mounts.build_plan).
+PLAN_KINDS = ("ro-bind", "tmpfs", "dir", "proc", "dev")
+RUNTIME = "/runtime"
 MIN_FD = 3
 MAX_RELAY_DEPTH = 2
 MIN_JUSTIFICATION = 10
@@ -130,15 +142,19 @@ class AsPid1(_Flag):
 
 @dataclass(frozen=True)
 class HostBind:
+    """Experimental only, so it may shadow base points (that is its purpose)."""
     source: str
     dest: str
-    writable: bool
+    mode: str
 
     def __post_init__(self):
         _absolute(self.source)
         _absolute(self.dest)
-        if type(self.writable) is not bool or self.dest in BASE_POINTS:
+        if self.mode not in BIND_MODES or self.dest == "/":
             raise ValueError("Invalid host bind")
+
+    def args(self):
+        return [BIND_MODES[self.mode], self.source, self.dest]
 
 
 @dataclass(frozen=True)
@@ -154,6 +170,30 @@ class HostBinds:
         dests = [bind.dest for bind in self.binds]
         if len(set(dests)) != len(dests):
             raise ValueError("Duplicate host bind destination")
+
+
+@dataclass(frozen=True)
+class ExtraTmpfs:
+    """A tmpfs at a point outside the mount policy (assessor control, I14)."""
+    dest: str
+    name = "extra_tmpfs"
+
+    def __post_init__(self):
+        _absolute(self.dest)
+        if self.dest == "/":
+            raise ValueError("Invalid tmpfs destination")
+
+
+@dataclass(frozen=True)
+class SealedFileOverride:
+    """One sealed file replaced by a host file bind (assessor control, I14)."""
+    path: str
+    source: str
+    name = "sealed_file_override"
+
+    def __post_init__(self):
+        _relative(self.path)
+        _absolute(self.source)
 
 
 @dataclass(frozen=True)
@@ -261,8 +301,8 @@ class Relay:
 
 
 VARIANTS = (ShareNet, NoSeccomp, NoBootstrap, NoUsernsRestriction, AsPid1, HostBinds,
-            RoBindFixture, AnchoredSource, MountPlanSource, MinimalRoot, BackendOverride,
-            WritableMarker, LeakedFds, Relay)
+            ExtraTmpfs, SealedFileOverride, RoBindFixture, AnchoredSource, MountPlanSource,
+            MinimalRoot, BackendOverride, WritableMarker, LeakedFds, Relay)
 # MinimalRoot executes a static binary directly: nothing else may change.
 MINIMAL_ROOT_ALLOWED = (MinimalRoot, NoSeccomp)
 
@@ -293,6 +333,16 @@ class LaunchSpec:
         fds = list(self.descriptors())
         if len(set(fds)) != len(fds):
             raise ValueError("Descriptor used twice")
+        override = self.variant(SealedFileOverride)
+        if override is not None and (self.fixture is None
+                                     or override.path not in dict(self.fixture.sealed)):
+            raise ValueError("Override names no sealed fixture file")
+
+    def variant(self, kind):
+        for variant in self.variants:
+            if type(variant) is kind:
+                return variant
+        return None
 
     def descriptors(self):
         found = list(self.fixture.descriptors()) if self.fixture is not None else []
@@ -334,6 +384,110 @@ class Boundary:
     @property
     def profile(self):
         return self.spec.profile
+
+    @property
+    def seccomp_applied(self):
+        return self.spec.variant(NoSeccomp) is None
+
+    @property
+    def args(self):
+        """Every Bubblewrap argument before "--", derived from the spec only."""
+        return tuple(_derive(self.spec))
+
+    def digest(self):
+        # The seccomp program travels by descriptor, so hash its bytes too.
+        program = seccomp.digest() if self.seccomp_applied else None
+        return hashlib.sha256(json.dumps([self.profile, list(self.args), program]).encode()).hexdigest()
+
+    def pass_fds(self):
+        """Descriptors the launch must pass; rewinds the filter Bubblewrap reads."""
+        fds = self.spec.descriptors()
+        return fds + ((seccomp.rewind(),) if self.seccomp_applied else ())
+
+    def python(self, code, *args):
+        """Full argv running Python code, behind the closing bootstrap."""
+        if self.spec.variant(MinimalRoot) is not None:
+            raise ValueError("Minimal root has no Python runtime")
+        if self.spec.variant(Relay) is not None:
+            raise ValueError("Relay launches are not available yet")
+        if any(type(arg) is not str for arg in (code, *args)):
+            raise ValueError("Payload arguments must be strings")
+        start = [] if self.spec.variant(NoBootstrap) is not None else [anchored.BOOTSTRAP]
+        return list(self.args) + ["--", PYTHON, "-I", "-B", "-c", *start, code, *args]
+
+    def runtime(self, path):
+        """Full argv executing a static binary from the minimal root."""
+        if self.spec.variant(MinimalRoot) is None:
+            raise ValueError("Only the minimal root executes runtime binaries")
+        _absolute(path)
+        if not path.startswith(RUNTIME + "/"):
+            raise ValueError("Runtime binary outside /runtime")
+        return list(self.args) + ["--", path]
+
+
+def _fixture_args(spec):
+    if spec.fixture is not None:
+        fixture = spec.fixture
+        args = sealed_copy.mount_args(list(fixture.directories), dict(fixture.sealed),
+                                      fixture.target, fixture.executables)
+        override = spec.variant(SealedFileOverride)
+        if override is not None:
+            # Replace exactly the "--perms MODE --ro-bind-data|--file FD DEST" group.
+            dest = f"{fixture.target}/{override.path}"
+            at = args.index(dest)
+            args = args[:at-4] + ["--ro-bind", override.source, dest] + args[at+1:]
+        return args
+    for kind, make in ((RoBindFixture, lambda v: ["--ro-bind", v.source, "/atlas"]),
+                       (AnchoredSource, lambda v: ["--ro-bind", f"/proc/self/fd/{v.fd}", v.target])):
+        variant = spec.variant(kind)
+        if variant is not None:
+            return make(variant)
+    raise ValueError("No fixture source")
+
+
+def _derive(spec):
+    base = startup.probe_command()[:-3]
+    if base[1:1+len(NAMESPACES)] != list(NAMESPACES):
+        raise ValueError("Startup command no longer matches the launcher base")
+    minimal, plan = spec.variant(MinimalRoot), spec.variant(MountPlanSource)
+    if minimal is not None:
+        args = [base[0], *NAMESPACES, "--cap-drop", "ALL",
+                "--ro-bind", f"/proc/self/fd/{minimal.fd}", RUNTIME, "--clearenv", "--chdir", "/"]
+    elif plan is not None:
+        args = [base[0], *NAMESPACES, "--cap-drop", "ALL", "--clearenv"]
+        for kind, source, dest in plan.plan.mounts:
+            if kind not in PLAN_KINDS:
+                raise ValueError("Mount plan kind outside the closed list")
+            args += ["--" + kind, source, dest] if source is not None else ["--" + kind, dest]
+        args += ["--chdir", "/"]
+    else:
+        args = base + ["--cap-drop", "ALL"] + _fixture_args(spec)
+    if spec.variant(NoUsernsRestriction) is not None:
+        args = [arg for arg in args if arg not in USERNS_RESTRICTION]
+    if spec.variant(NoSeccomp) is None:
+        args += ["--seccomp", str(seccomp.filter_fd())]
+    if spec.info_fd is not None:
+        args += ["--info-fd", str(spec.info_fd)]
+    if spec.variant(ShareNet) is not None:
+        args.append("--share-net")
+    if spec.variant(AsPid1) is not None:
+        args.append("--as-pid-1")
+    binds = spec.variant(HostBinds)
+    if binds is not None:
+        for bind in binds.binds:
+            args += bind.args()
+    tmpfs = spec.variant(ExtraTmpfs)
+    if tmpfs is not None:
+        args += ["--tmpfs", tmpfs.dest]
+    marker = spec.variant(WritableMarker)
+    if marker is not None:
+        args += ["--bind", marker.source, "/marker"]
+    backend = spec.variant(BackendOverride)
+    if backend is not None:
+        args[0] = backend.path
+    if "--" in args or any(type(arg) is not str for arg in args):
+        raise ValueError("Invalid derived arguments")
+    return args
 
 
 def production(*, fixture, info_fd=None):

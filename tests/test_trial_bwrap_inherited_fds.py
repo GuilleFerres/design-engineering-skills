@@ -20,9 +20,8 @@ class UnitTests(unittest.TestCase):
             fds.decode(1, fds.json.dumps(good).encode(), b"")
 
     def test_isolated_launch_goes_through_the_closing_bootstrap(self):
-        boundary = fds.boundary_probe.Boundary(("/usr/bin/bwrap", "--unshare-all"))
-        isolated = fds.command(boundary, ["3"], bootstrap=True)
-        control = fds.command(boundary, ["3"], bootstrap=False)
+        isolated = fds.command(fds.leaking_boundary(["d"], {"f": 5}, [20], True), ["3"])
+        control = fds.command(fds.leaking_boundary(["d"], {"f": 5}, [20], False), ["3"])
         self.assertIn(fds.anchored.BOOTSTRAP, isolated)
         self.assertNotIn(fds.anchored.BOOTSTRAP, control)
         self.assertEqual(isolated[-2:], [fds.PAYLOAD, "3"])

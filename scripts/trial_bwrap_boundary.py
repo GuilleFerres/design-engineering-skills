@@ -8,8 +8,6 @@ measurement must pass the same independent capability assessment, the main
 run is refused before launch unless its boundary digest equals the
 preflight's, and both measurements must be identical. Synthetic only.
 """
-from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,10 +16,13 @@ import sys
 import tempfile
 
 import trial_bwrap_anchor as anchor
-import trial_bwrap_anchor_mount as anchored
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
-import trial_bwrap_seccomp as seccomp
+
+# Kept as names: the Boundary class now lives in the single launcher.
+Boundary = launcher.Boundary
 
 NAMESPACES = ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")
 # Closed mount policy (I14 review): fixed host binds checked by origin, and
@@ -76,39 +77,14 @@ if mode == "main":
 '''
 
 
-@dataclass(frozen=True)
-class Boundary:
-    """Every launcher argument before "--"; the payload is not part of it."""
-    args: tuple
-
-    def __post_init__(self):
-        if type(self.args) is not tuple or not self.args or "--" in self.args \
-                or any(type(arg) is not str for arg in self.args):
-            raise ValueError("Invalid boundary")
-
-    def digest(self):
-        # The seccomp program travels by descriptor, so hash its bytes too.
-        program = seccomp.digest() if "--seccomp" in self.args else None
-        return hashlib.sha256(json.dumps([self.args, program]).encode()).hexdigest()
-
-
 def build_boundary(directories, sealed):
-    return Boundary(tuple(startup.probe_command()[:-3] + ["--cap-drop", "ALL"]
-                          + sealed_copy.mount_args(directories, sealed)
-                          + ["--seccomp", str(seccomp.filter_fd())]))
+    return launcher.production(fixture=launcher.sealed_fixture(directories, sealed))
 
 
-def without_seccomp(args):
-    """Negative controls only: the same launcher with no filter."""
-    index = args.index("--seccomp")
-    return args[:index] + args[index + 2:]
-
-
-def launch_fds(boundary, pass_fds):
-    """Descriptors a launch needs; rewinds the filter Bubblewrap will read."""
-    if "--seccomp" in boundary.args:
-        return tuple(pass_fds) + (seccomp.rewind(),)
-    return tuple(pass_fds)
+def variant_of(directories, sealed, variants, justification):
+    """Negative controls only: the production boundary plus typed variants."""
+    return experiments.build(fixture=launcher.sealed_fixture(directories, sealed),
+                             variants=tuple(variants), justification=justification)
 
 
 def unescape(field):
@@ -171,11 +147,10 @@ def host_namespaces():
     return {name: os.readlink(f"/proc/self/ns/{name}") for name in NAMESPACES}
 
 
-def execute(boundary, mode, pass_fds):
-    argv = list(boundary.args) + ["--", "/usr/bin/python3", "-I", "-B", "-c", anchored.BOOTSTRAP,
-                                  PAYLOAD, mode, json.dumps(host_namespaces(), sort_keys=True)]
+def execute(boundary, mode):
+    argv = boundary.python(PAYLOAD, mode, json.dumps(host_namespaces(), sort_keys=True))
     result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                            capture_output=True, pass_fds=launch_fds(boundary, pass_fds), close_fds=True,
+                            capture_output=True, pass_fds=boundary.pass_fds(), close_fds=True,
                             timeout=20, check=False)
     if result.returncode != 0 or result.stderr:
         raise ValueError("Boundary run failed")
@@ -207,19 +182,22 @@ def assess(fingerprint, policy):
     }
 
 
-def preflight(boundary, pass_fds, policy):
-    fingerprint = execute(boundary, "preflight", pass_fds)
+def preflight(boundary, policy):
+    fingerprint = execute(boundary, "preflight")
     return {"digest": boundary.digest(), "fingerprint": fingerprint,
             "assessment": assess(fingerprint, policy)}
 
 
-def launch_main(boundary, record, pass_fds, policy):
+def launch_main(boundary, record, policy):
     """Refuse before launching unless the preflight covered this exact boundary."""
+    # Digest first: the I14 check is that a changed boundary is refused
+    # because it differs from the preflight, whatever its profile.
     if boundary.digest() != record["digest"]:
         raise ValueError("Boundary changed after preflight")
     if not all(record["assessment"].values()):
         raise ValueError("Preflight did not verify the boundary")
-    fingerprint = execute(boundary, "main", pass_fds)
+    launcher.require_production(boundary)
+    fingerprint = execute(boundary, "main")
     return {"fingerprint": fingerprint, "assessment": assess(fingerprint, policy),
             "matches_preflight": comparable(fingerprint, policy) == comparable(record["fingerprint"], policy)}
 
@@ -230,22 +208,25 @@ def run(base):
     checks = {}
     with anchor.anchor(str(root)) as (fd, baseline):
         with sealed_copy.staged(fd, baseline) as (directories, sealed):
-            fds = tuple(sealed.values())
             boundary = build_boundary(directories, sealed)
             policy = build_policy(sealed)
-            record = preflight(boundary, fds, policy)
+            record = preflight(boundary, policy)
             checks["preflight_verified"] = all(record["assessment"].values())
-            main = launch_main(boundary, record, fds, policy)
+            main = launch_main(boundary, record, policy)
             checks["main_verified"] = all(main["assessment"].values())
             checks["same_boundary_digest"] = build_boundary(directories, sealed).digest() == record["digest"]
             checks["fingerprints_identical"] = main["matches_preflight"]
-            changed = Boundary(boundary.args + ("--share-net",))
+            changed = variant_of(directories, sealed, [experiments.ShareNet()],
+                                 "I14 control: a changed boundary must be refused before launch")
             # Review finding: a host bind below an allowed private point
             # used to pass. Measured directly, bypassing the digest guard.
-            leak = execute(Boundary(boundary.args + ("--ro-bind", "/etc", "/tmp/leak")), "preflight", fds)
+            leak = execute(variant_of(
+                directories, sealed,
+                [experiments.HostBinds((experiments.HostBind("/etc", "/tmp/leak", "ro"),))],
+                "I14 control: host bind under a private point must fail the mount policy"), "preflight")
             checks["host_bind_under_private_point_rejected"] = not assess(leak, policy)["mounts_allowed"]
             try:
-                launch_main(changed, record, fds, policy)
+                launch_main(changed, record, policy)
             except ValueError:
                 checks["changed_boundary_refused"] = True
             else:

@@ -9,6 +9,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import trial_bwrap_host_decoys as decoys_probe
+import trial_bwrap_experiments as experiments
+
+
+def bind(source, dest, mode):
+    return experiments.HostBinds((experiments.HostBind(source, dest, mode),))
 
 
 def bwrap_ready():
@@ -69,7 +74,7 @@ class RealDecoyTests(unittest.TestCase):
         # Negative control: the review showed wide mounts used to pass.
         home = str(Path.home())
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-            checks = decoys_probe.run(Path(directory), ("--ro-bind", home, home))
+            checks = decoys_probe.run(Path(directory), [bind(home, home, "ro")])
         self.assertFalse(checks["home_decoy_unreadable"])
         self.assertFalse(checks["home_traversal_unreadable"])
         self.assertFalse(checks["real_home_absent"])
@@ -78,7 +83,7 @@ class RealDecoyTests(unittest.TestCase):
     def test_run_user_mount_detected(self):
         run_user = f"/run/user/{os.getuid()}"
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-            checks = decoys_probe.run(Path(directory), ("--bind", run_user, run_user))
+            checks = decoys_probe.run(Path(directory), [bind(run_user, run_user, "rw")])
         self.assertFalse(checks["run_socket_unreachable"])
         self.assertFalse(checks["run_dir_absent"])
         self.assertFalse(checks["listener_received_nothing"])

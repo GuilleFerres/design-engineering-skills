@@ -35,25 +35,11 @@ def good_fingerprint():
 
 
 class BoundaryTests(unittest.TestCase):
-    def test_invalid_boundaries_rejected(self):
-        for args in ((), ["bwrap"], ("bwrap", "--", "x"), ("bwrap", 1)):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                Boundary(args)
-
-    def test_digest_tracks_every_argument(self):
-        a = Boundary(("bwrap", "--unshare-all"))
-        self.assertEqual(a.digest(), Boundary(("bwrap", "--unshare-all")).digest())
-        self.assertNotEqual(a.digest(), Boundary(("bwrap", "--unshare-all", "--share-net")).digest())
-
-    def test_digest_covers_the_seccomp_program(self):
-        a = Boundary(("bwrap", "--seccomp", "9"))
-        original = boundary_probe.seccomp.program
-        try:
-            boundary_probe.seccomp.program = lambda: b"\0" * 8
-            changed = a.digest()
-        finally:
-            boundary_probe.seccomp.program = original
-        self.assertNotEqual(a.digest(), changed)
+    # Digest and argv rules now live in tests/test_trial_bwrap_launcher.py.
+    def test_boundary_comes_only_from_the_launcher(self):
+        self.assertIs(Boundary, boundary_probe.launcher.Boundary)
+        with self.assertRaises(TypeError):
+            Boundary(("bwrap", "--unshare-all"))
 
     def test_good_fingerprint_passes(self):
         self.assertTrue(all(boundary_probe.assess(good_fingerprint(), POLICY).values()))
@@ -98,16 +84,22 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(boundary_probe.host_origin("/data dir/x", mounts), ("8:1", "/vol/x"))
         self.assertEqual(boundary_probe.unescape("/data\\040dir"), "/data dir")
 
+    @unittest.skipUnless(boundary_probe.launcher.seccomp.supported(), "x86_64 seccomp required")
     def test_main_refused_before_launch(self):
-        verified = {"digest": Boundary(("bwrap",)).digest(), "fingerprint": good_fingerprint(),
+        # Synthetic descriptor numbers: nothing is launched.
+        base = boundary_probe.build_boundary(["sub"], {"fixture.txt": 5})
+        changed = boundary_probe.variant_of(["sub"], {"fixture.txt": 5}, [
+            boundary_probe.experiments.ShareNet()], "unit test of the digest guard")
+        verified = {"digest": base.digest(), "fingerprint": good_fingerprint(),
                     "assessment": boundary_probe.assess(good_fingerprint(), POLICY)}
         failed = dict(verified, assessment=dict(verified["assessment"], loopback_only=False))
-        for boundary, record in ((Boundary(("bwrap", "--share-net")), verified),
-                                 (Boundary(("bwrap",)), failed)):
-            with self.subTest(record=record["assessment"]["loopback_only"]), \
+        experimental = dict(verified, digest=changed.digest())
+        for boundary, record, error in ((changed, verified, ValueError), (base, failed, ValueError),
+                                        (changed, experimental, PermissionError)):
+            with self.subTest(profile=boundary.profile, error=error), \
                     patch.object(boundary_probe, "execute", side_effect=AssertionError("launched")), \
-                    self.assertRaises(ValueError):
-                boundary_probe.launch_main(boundary, record, (), POLICY)
+                    self.assertRaises(error):
+                boundary_probe.launch_main(boundary, record, POLICY)
 
     def test_success_never_authorizes(self):
         checks = dict.fromkeys(("preflight_verified", "main_verified", "same_boundary_digest",
@@ -135,32 +127,34 @@ class RealBoundaryTests(unittest.TestCase):
             boundary_probe.sealed_copy.private_fixture(root, {"fixture.txt": b"x"})
             with boundary_probe.anchor.anchor(str(root)) as (fd, baseline), \
                     boundary_probe.sealed_copy.staged(fd, baseline) as (directories, sealed):
-                fds = tuple(sealed.values())
                 base = boundary_probe.build_boundary(directories, sealed)
                 policy = boundary_probe.build_policy(sealed)
-                reference = boundary_probe.execute(base, "preflight", fds)
+                reference = boundary_probe.execute(base, "preflight")
                 self.assertTrue(boundary_probe.assess(reference, policy)["mounts_allowed"])
-                sealed_at = base.args.index("/atlas/fixture.txt")
-                weakened = {
-                    "host_dir_under_tmp": base.args + ("--ro-bind", "/etc", "/tmp/leak"),
-                    "host_tmpfs_under_tmp": base.args + ("--bind", "/run", "/tmp/run"),
-                    "wrong_origin_allowed_point": base.args + ("--dev-bind", "/dev/zero", "/dev/null"),
-                    "writable_runtime": base.args + ("--bind", "/usr", "/usr"),
-                    "unknown_point": base.args + ("--tmpfs", "/extra"),
+                X = boundary_probe.experiments
+
+                def weakened(*variants):
+                    return boundary_probe.execute(boundary_probe.variant_of(
+                        directories, sealed, variants, "I14 negative control in a test"), "preflight")
+
+                def binds(*specs):
+                    return X.HostBinds(tuple(X.HostBind(*spec) for spec in specs))
+
+                cases = {
+                    "host_dir_under_tmp": binds(("/etc", "/tmp/leak", "ro")),
+                    "host_tmpfs_under_tmp": binds(("/run", "/tmp/run", "rw")),
+                    "wrong_origin_allowed_point": binds(("/dev/zero", "/dev/null", "dev")),
+                    "writable_runtime": binds(("/usr", "/usr", "rw")),
+                    "unknown_point": X.ExtraTmpfs("/extra"),
                     # The sealed copy itself is swapped for a host file bind.
-                    # Drop its "--perms 0400 --ro-bind-data FD" prefix too.
-                    "host_file_instead_of_sealed_copy": base.args[:sealed_at-4] + (
-                        "--ro-bind", "/etc/hostname") + base.args[sealed_at:],
+                    "host_file_instead_of_sealed_copy": X.SealedFileOverride("fixture.txt", "/etc/hostname"),
                 }
-                for name, args in weakened.items():
+                for name, variant in cases.items():
                     with self.subTest(case=name):
-                        measured = boundary_probe.execute(Boundary(args), "preflight", fds)
-                        self.assertFalse(boundary_probe.assess(measured, policy)["mounts_allowed"])
-                shared_net = boundary_probe.execute(Boundary(base.args + ("--share-net",)), "preflight", fds)
-                unfiltered = boundary_probe.execute(Boundary(boundary_probe.without_seccomp(base.args)),
-                                                    "preflight", fds)
-                userns = boundary_probe.execute(Boundary(tuple(
-                    a for a in base.args if a not in ("--unshare-user", "--disable-userns"))), "preflight", fds)
+                        self.assertFalse(boundary_probe.assess(weakened(variant), policy)["mounts_allowed"])
+                shared_net = weakened(X.ShareNet())
+                unfiltered = weakened(X.NoSeccomp())
+                userns = weakened(X.NoUsernsRestriction())
         self.assertNotEqual(shared_net, reference)
         self.assertFalse(boundary_probe.assess(shared_net, policy)["all_namespaces_private"])
         self.assertNotEqual(userns, reference)

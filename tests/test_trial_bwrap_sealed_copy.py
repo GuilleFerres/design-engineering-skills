@@ -100,6 +100,23 @@ class StagingTests(unittest.TestCase):
         with patch.object(sealed_copy, "MAX_SEALED_FILES", 1):
             self.assert_rejected(lambda: None)
 
+    # I04 hard links: an alias outside the fixture would let a same-UID
+    # writer change inspected bytes through another name.
+    def test_preexisting_hard_link_outside_rejected_at_inspection(self):
+        os.link(self.root / "fixture.txt", self.root.parent / "alias.txt")
+        with self.assertRaises(ValueError):
+            with anchor.anchor(str(self.root)):
+                pass
+
+    def test_preexisting_hard_link_inside_rejected_at_inspection(self):
+        os.link(self.root / "fixture.txt", self.root / "sub" / "alias.txt")
+        with self.assertRaises(ValueError):
+            with anchor.anchor(str(self.root)):
+                pass
+
+    def test_hard_link_added_after_inspection_rejected_before_sealing(self):
+        self.assert_rejected(lambda: os.link(self.root / "fixture.txt", self.root.parent / "alias.txt"))
+
     def test_descriptors_closed_on_success_and_failure(self):
         kept = []
         with anchor.anchor(str(self.root)) as (fd, baseline):
@@ -135,6 +152,26 @@ class SandboxTests(unittest.TestCase):
                         pass_fds=tuple(sealed.values()), close_fds=True, timeout=10, check=False)
         checks = sealed_copy.decode(result)
         self.assertEqual(checks, dict.fromkeys(sealed_copy.CHILD, True))
+
+    def test_writes_through_hard_link_after_sealing_not_exposed(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory) / "atlas"
+            sealed_copy.private_fixture(root, sealed_copy.ORIGINAL)
+            alias = Path(directory) / "alias.txt"
+            with anchor.anchor(str(root)) as (fd, baseline):
+                inventory = sealed_copy.expected_inventory(baseline)
+                with sealed_copy.staged(fd, baseline) as (directories, sealed):
+                    os.link(root / "fixture.txt", alias)
+                    with open(alias, "r+b") as out:  # same inode, no truncation
+                        out.write(b"mutated synthetic!")
+                    # The alias is live: the fixture name sees the new bytes.
+                    self.assertEqual((root / "fixture.txt").read_bytes(), b"mutated synthetic!")
+                    self.assertEqual(os.pread(sealed["fixture.txt"], 1024, 0), b"original synthetic")
+                    result = subprocess.run(
+                        sealed_copy.command(directories, sealed, inventory), cwd="/",
+                        env={"LANG": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
+                        pass_fds=tuple(sealed.values()), close_fds=True, timeout=10, check=False)
+        self.assertEqual(sealed_copy.decode(result), dict.fromkeys(sealed_copy.CHILD, True))
 
 
 if __name__ == "__main__":

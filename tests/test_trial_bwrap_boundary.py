@@ -26,7 +26,7 @@ def good_fingerprint():
                    ["/atlas", "ro", "tmpfs", "0:136", "/"],
                    ["/atlas/f", "ro", "tmpfs", "0:131", "/bindfileAbc//deleted"]],
         "caps": dict.fromkeys(("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"), ZERO),
-        "no_new_privs": "1", "seccomp": "0", "uid_map": ["1000", "1000", "1"],
+        "no_new_privs": "1", "seccomp": "2", "uid_map": ["1000", "1000", "1"],
         "nested_userns": "denied:28", "net_devices": ["lo"], "hostname": "x",
         "env": [], "fds": [0, 1, 2, 3], "cwd": "/",
         "root": ["atlas", "dev", "usr"], "pid": 2, "ppid": 1,
@@ -45,6 +45,16 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(a.digest(), Boundary(("bwrap", "--unshare-all")).digest())
         self.assertNotEqual(a.digest(), Boundary(("bwrap", "--unshare-all", "--share-net")).digest())
 
+    def test_digest_covers_the_seccomp_program(self):
+        a = Boundary(("bwrap", "--seccomp", "9"))
+        original = boundary_probe.seccomp.program
+        try:
+            boundary_probe.seccomp.program = lambda: b"\0" * 8
+            changed = a.digest()
+        finally:
+            boundary_probe.seccomp.program = original
+        self.assertNotEqual(a.digest(), changed)
+
     def test_good_fingerprint_passes(self):
         self.assertTrue(all(boundary_probe.assess(good_fingerprint(), POLICY).values()))
 
@@ -59,6 +69,7 @@ class BoundaryTests(unittest.TestCase):
             "empty_environment": lambda f: f.update(env=["HOME"]),
             "standard_descriptors_only": lambda f: f.update(fds=[0, 1, 2, 3, 7]),
             "no_host_home": lambda f: f["root"].append("home"),
+            "seccomp_filtered": lambda f: f.update(seccomp="0"),
         }
         self.assertEqual(set(cases), set(boundary_probe.assess(good_fingerprint(), POLICY)))
         for name, mutate in cases.items():
@@ -146,12 +157,16 @@ class RealBoundaryTests(unittest.TestCase):
                         measured = boundary_probe.execute(Boundary(args), "preflight", fds)
                         self.assertFalse(boundary_probe.assess(measured, policy)["mounts_allowed"])
                 shared_net = boundary_probe.execute(Boundary(base.args + ("--share-net",)), "preflight", fds)
+                unfiltered = boundary_probe.execute(Boundary(boundary_probe.without_seccomp(base.args)),
+                                                    "preflight", fds)
                 userns = boundary_probe.execute(Boundary(tuple(
                     a for a in base.args if a not in ("--unshare-user", "--disable-userns"))), "preflight", fds)
         self.assertNotEqual(shared_net, reference)
         self.assertFalse(boundary_probe.assess(shared_net, policy)["all_namespaces_private"])
         self.assertNotEqual(userns, reference)
         self.assertFalse(boundary_probe.assess(userns, policy)["nested_userns_denied"])
+        self.assertEqual(reference["seccomp"], "2")
+        self.assertFalse(boundary_probe.assess(unfiltered, policy)["seccomp_filtered"])
 
 
 if __name__ == "__main__":

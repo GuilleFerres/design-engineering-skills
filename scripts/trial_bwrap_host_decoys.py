@@ -148,7 +148,7 @@ def run(base, extra=()):
                 boundary = boundary_probe.Boundary(boundary.args + tuple(extra))
             result = subprocess.run(command(boundary, decoys), cwd="/", env={"LANG": "C"},
                                     stdin=subprocess.DEVNULL, capture_output=True,
-                                    pass_fds=tuple(sealed.values()), close_fds=True,
+                                    pass_fds=boundary_probe.launch_fds(boundary, sealed.values()), close_fds=True,
                                     timeout=20, check=False)
             checks.update(decode(result))
         checks["listener_received_nothing"] = not decoys.received()

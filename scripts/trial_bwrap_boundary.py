@@ -21,6 +21,7 @@ import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
+import trial_bwrap_seccomp as seccomp
 
 NAMESPACES = ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")
 # Closed mount policy (I14 review): fixed host binds checked by origin, and
@@ -86,12 +87,28 @@ class Boundary:
             raise ValueError("Invalid boundary")
 
     def digest(self):
-        return hashlib.sha256(json.dumps(self.args).encode()).hexdigest()
+        # The seccomp program travels by descriptor, so hash its bytes too.
+        program = seccomp.digest() if "--seccomp" in self.args else None
+        return hashlib.sha256(json.dumps([self.args, program]).encode()).hexdigest()
 
 
 def build_boundary(directories, sealed):
     return Boundary(tuple(startup.probe_command()[:-3] + ["--cap-drop", "ALL"]
-                          + sealed_copy.mount_args(directories, sealed)))
+                          + sealed_copy.mount_args(directories, sealed)
+                          + ["--seccomp", str(seccomp.filter_fd())]))
+
+
+def without_seccomp(args):
+    """Negative controls only: the same launcher with no filter."""
+    index = args.index("--seccomp")
+    return args[:index] + args[index + 2:]
+
+
+def launch_fds(boundary, pass_fds):
+    """Descriptors a launch needs; rewinds the filter Bubblewrap will read."""
+    if "--seccomp" in boundary.args:
+        return tuple(pass_fds) + (seccomp.rewind(),)
+    return tuple(pass_fds)
 
 
 def unescape(field):
@@ -158,7 +175,7 @@ def execute(boundary, mode, pass_fds):
     argv = list(boundary.args) + ["--", "/usr/bin/python3", "-I", "-B", "-c", anchored.BOOTSTRAP,
                                   PAYLOAD, mode, json.dumps(host_namespaces(), sort_keys=True)]
     result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                            capture_output=True, pass_fds=pass_fds, close_fds=True,
+                            capture_output=True, pass_fds=launch_fds(boundary, pass_fds), close_fds=True,
                             timeout=20, check=False)
     if result.returncode != 0 or result.stderr:
         raise ValueError("Boundary run failed")
@@ -186,6 +203,7 @@ def assess(fingerprint, policy):
         "empty_environment": fingerprint["env"] == [],
         "standard_descriptors_only": [fd for fd in fingerprint["fds"] if fd > 2] in ([], [3]),
         "no_host_home": "home" not in fingerprint["root"] and "run" not in fingerprint["root"],
+        "seccomp_filtered": fingerprint["seccomp"] == "2",
     }
 
 

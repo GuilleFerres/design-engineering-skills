@@ -136,7 +136,7 @@ def run(base, bootstrap):
             result = subprocess.run(
                 command(boundary, [json.dumps(spec), token], bootstrap),
                 cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                capture_output=True, pass_fds=tuple(sealed.values()) + tuple(leaked.values()),
+                capture_output=True, pass_fds=boundary_probe.launch_fds(boundary, (*sealed.values(), *leaked.values())),
                 close_fds=True, timeout=20, check=False)
         data = decode(result.returncode, result.stdout, result.stderr)
         expected = token.encode()

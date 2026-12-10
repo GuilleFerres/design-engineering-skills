@@ -366,3 +366,34 @@ La rama remota tenía B01.4c.1 (d469cf5 y anteriores), que no estaba en la histo
 - **Tests.** Un test fija que el lanzamiento es de producción y otro ejecuta el probe real. Suite completa OK.
 
 execution_allowed y boundary_verified siguen en false, y las 15 capacidades siguen en not_verified. B01.4c.2 (recuperación tras la caída y liberación de locks B16) queda pendiente.
+
+
+## B01.4 prioridad 9b — lanzador único (cierre)
+
+Todos los comandos de Bubblewrap de los probes salen ahora de `scripts/trial_bwrap_launcher.py`, a partir de un `LaunchSpec` tipado. Detalle completo en `tests/acceptance/LAUNCHER.md`: inventario, decisiones D1–D6, registro por subfase y cierre en la sección 11.
+
+**Producción.** La base es obligatoria:
+- seccomp, `--cap-drop ALL` y `--disable-userns`;
+- copia sellada que termina en `--remount-ro`, con los descriptores comprobados como memfd sellados en cada lanzamiento;
+- bootstrap de cierre de descriptores.
+
+**Controles.** Solo existen como 17 variantes experimentales de una lista cerrada, cada una con justificación escrita. El runner real no importa ningún módulo de Bubblewrap ni del lanzador.
+
+**Informes.** Cada informe publica en `launches` los perfiles y digests realmente lanzados.
+
+**Significado.** Los 24 probes conservan sus checks y valores (comparación por subfase y verificación independiente de 9b.6 con ablaciones). Cambios de significado aceptados:
+- seccomp y bootstrap llegan a más probes;
+- el relé de descendants va después del bootstrap (D6);
+- en caída abrupta, el workload es hijo del init de Bubblewrap (check `workload_exited`).
+
+**Atribuciones con controles reales:**
+- `anchor_fd_absent` depende solo del bootstrap;
+- en processes, el bootstrap cierra un FD filtrado y `--clearenv` basta para eliminar el secreto;
+- network da los mismos errno que el argv anterior a 9b.
+
+Sin cambios en las garantías:
+- las 15 capacidades siguen en not_verified;
+- execution_allowed y boundary_verified siguen en false;
+- no se ha ejecutado Claude ni se ha habilitado la ejecución real.
+
+Las secciones anteriores de este documento se conservan tal como se registraron; las correcciones posteriores aparecen como entradas nuevas, con su procedencia.

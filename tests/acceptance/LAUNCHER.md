@@ -116,6 +116,8 @@ Por subfase:
 
 Estado actual (`scripts/claude_trials.py`): ningún manejador de SIGTERM. Sin `max_calls`, `subprocess.run` no usa sesión propia ni mata el grupo; con `max_calls`, `trial_resources.supervise` usa `start_new_session` y `killpg` y captura KeyboardInterrupt. `main` escribe un checkpoint incomplete ante cualquier BaseException, pero un SIGTERM por defecto mata el proceso sin pasar por ahí. El preflight (`--help` y `--version`) se ejecuta fuera de cualquier frontera. Plan: instalar en el punto de entrada del runner un manejador de SIGTERM que siga el camino de KeyboardInterrupt; probarlo con señales reales contra un sustituto sintético del ejecutable de Claude (nunca Claude), en los dos caminos (con y sin `max_calls`): proceso hijo terminado, checkpoint incomplete y código de salida. I11 no se considera cerrado hasta tener esa evidencia y la del código compartido.
 
+Estado (2026-12-10): plan ejecutado en 4cc7ce2 y fac28e2, con verificación independiente. Resultado en ISOLATION.md, «B01.4 — I11: SIGTERM ordenado en el runner real».
+
 ## 9. Contrato y política (9b.1)
 
 Decisiones D1-D6 aprobadas por el usuario el 2026-12-10. Implementación del contrato: `scripts/trial_bwrap_launcher.py` (producción) y `scripts/trial_bwrap_experiments.py` (variantes). En 9b.1 solo se valida la especificación: todavía no se deriva ningún argv ni se lanza nada (eso es 9b.2).
@@ -414,3 +416,39 @@ Hallazgos no bloqueantes y su tratamiento:
 Todos los tests nuevos fallaron antes de la corrección, salvo los de F4: el código ya cumplía la regla y lo que faltaba era que el test lo vigilara.
 
 Tras la corrección, los 24 probes dan observed_success con todos sus checks y la suite completa pasa (OK), sin procesos ni directorios residuales.
+
+
+## 11. Cierre de la prioridad 9b
+
+Criterios globales (sección 7):
+
+| Criterio | Estado | Evidencia |
+|---|---|---|
+| Solo el lanzador construye argv de Bubblewrap | Cumplido | `SingleLauncherTests`, con excepciones startup (D3) y `sealed_copy.mount_args`. Desde 9b.6 detecta comillas simples y opciones poco comunes |
+| Mismos checks y valores antes y después, con controles negativos | Cumplido | Comparación de cada subfase y del verificador de 9b.6 (22 probes), más las ablaciones |
+| Cambios de significado documentados | Cumplido | Sección 10 y la sección de cierre en ISOLATION.md |
+| Suite, validate y acceptance.py tras cada subfase, sin residuos | Cumplido | Sección 10 |
+| Sin ejecución de Claude ni ejecución real; execution_allowed y boundary_verified en false | Cumplido | Todos los informes |
+| Sin push | Cumplido salvo excepción autorizada | El usuario autorizó expresamente un push y la actualización de la PR #1 el 2026-12-10 (`ca518b9`). Los commits posteriores siguen solo en local |
+
+Por subfase:
+
+| Subfase | Commits |
+|---|---|
+| 9b.0 | 4f8e169 |
+| 9b.1 | f788053 |
+| 9b.2 | 604d5b0 |
+| 9b.3 | 86a6fb3 |
+| 9b.4 | c02e192, bc86dc3, 4db8ac8 |
+| 9b.5 | cac9965, c46c9f4 |
+| 9b.6 | cac9965 (test estático), c598f17, 7987d8d |
+| 9b.7 | 6b26dea y este documento |
+
+T8 (I11 en el runner): 4cc7ce2 y fac28e2. La integración de B01.4c.1 está en ca518b9.
+
+Límites que siguen abiertos:
+- Las 15 capacidades siguen en not_verified. El lanzador único reduce la superficie de error, pero no acredita la frontera: todo se ha medido con fixtures sintéticas en un solo equipo (Linux 7.0.0-44, x86_64, bwrap 0.9.0).
+- Arquitecturas distintas de x86_64 quedan en not_verified (D4).
+- Señuelos ocultos por el tmpfs de `/tmp` fuera de alcance (D5).
+- En hijo y nieto de processes, `private_fd_absent` mide el payload, no el aislamiento.
+- B01.4c.2 (recuperación tras caída y locks B16) y el respaldo físico independiente de B16 siguen pendientes.

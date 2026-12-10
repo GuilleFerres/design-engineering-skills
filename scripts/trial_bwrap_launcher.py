@@ -10,11 +10,13 @@ imports. Unknown, duplicated, incompatible or incomplete specs are refused
 before any argv exists. This is an interface separation checked by tests,
 not a security boundary against hostile code in this repository.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
 import os
 
+import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
@@ -86,6 +88,19 @@ class SealedFixture:
 
     def descriptors(self):
         return tuple(fd for _, fd in self.sealed)
+
+
+@contextmanager
+def synthetic_fixture(root, files):
+    """Create a private synthetic fixture at root, inspect it and seal it.
+
+    For probes whose property does not involve the fixture: the production
+    base always mounts one. Yields a SealedFixture; descriptors close after.
+    """
+    sealed_copy.private_fixture(root, files)
+    with anchor.anchor(str(root)) as (fd, baseline), \
+            sealed_copy.staged(fd, baseline) as (directories, sealed):
+        yield sealed_fixture(directories, sealed)
 
 
 def sealed_fixture(directories, sealed, target="/atlas", executables=frozenset()):

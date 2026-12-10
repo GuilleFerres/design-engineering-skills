@@ -28,7 +28,8 @@ class ProcessProbeTests(unittest.TestCase):
         self.assertFalse(report["execution_allowed"])
 
     def test_command_drops_capabilities(self):
-        argv = proc.probe_command(["synthetic"])
+        argv = proc.probe_command(proc.launcher.production(
+            fixture=proc.launcher.sealed_fixture([], {"f": 5})), ["synthetic"])  # nothing launched
         self.assertIn("--unshare-all", argv)
         self.assertNotIn("--share-net", argv)
         self.assertEqual(argv[argv.index("--cap-drop") + 1], "ALL")

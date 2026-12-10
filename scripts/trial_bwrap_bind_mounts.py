@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -70,17 +72,21 @@ def private_layout(base):
             out.write(content)
 
 
-def command(base, scenario):
-    source, target, compared = SCENARIOS[scenario][:3]
-    args = startup.probe_command()[:-6] + [
-        "--cap-drop", "ALL", "--bind", str(base), str(base),
-        "--ro-bind", str(SCRIPTS), "/scripts"]
+def boundary(base, scenario, fixture):
+    """Production base plus the host binds the scenario inspects from inside."""
+    source, target = SCENARIOS[scenario][:2]
+    binds = [experiments.HostBind(str(base), str(base), "rw"),
+             experiments.HostBind(str(SCRIPTS), "/scripts", "ro")]
     if source is not None:
-        source = source if isinstance(source, Path) else base / source
-        args += ["--ro-bind" if isinstance(SCENARIOS[scenario][0], Path) else "--bind",
-                 str(source), str(base / target)]
-    return args + ["--clearenv", "--chdir", "/", "--", "/usr/bin/python3", "-I", "-B", "-c",
-                   PAYLOAD, str(base / "fixture"), str(base / compared)]
+        checkout = isinstance(source, Path)
+        source = source if checkout else base / source
+        binds.append(experiments.HostBind(str(source), str(base / target), "ro" if checkout else "rw"))
+    return experiments.build(fixture=fixture, variants=(experiments.HostBinds(tuple(binds)),),
+                             justification="I04/I06: real same-device bind mounts inspected inside")
+
+
+def command(launch, base, scenario):
+    return launch.python(PAYLOAD, str(base / "fixture"), str(base / SCENARIOS[scenario][2]))
 
 
 def decode(scenario, result):
@@ -105,11 +111,15 @@ def run(base):
     files = sorted(p for p in base.rglob("*") if p.is_file())
     before = hashes(files)
     checks = {}
-    for scenario in SCENARIOS:
-        result = subprocess.run(command(base, scenario), cwd="/", env={"LANG": "C"},
-                                stdin=subprocess.DEVNULL, capture_output=True,
-                                close_fds=True, timeout=20, check=False)
-        checks[scenario] = decode(scenario, result)
+    # The sealed fixture lives outside base so it is not part of the hashes.
+    with tempfile.TemporaryDirectory(prefix="des-bind-fixture-", dir="/tmp") as holder, \
+            launcher.synthetic_fixture(Path(holder) / "atlas", {"f": b"bind fixture"}) as fixture:
+        for scenario in SCENARIOS:
+            launch = boundary(base, scenario, fixture)
+            result = subprocess.run(command(launch, base, scenario), cwd="/", env={"LANG": "C"},
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    pass_fds=launch.pass_fds(), close_fds=True, timeout=20, check=False)
+            checks[scenario] = decode(scenario, result)
     checks["host_files_unchanged"] = hashes(files) == before
     return checks
 

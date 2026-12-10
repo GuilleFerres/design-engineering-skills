@@ -30,8 +30,11 @@ class NetworkProbeTests(unittest.TestCase):
 
     def test_fixed_command(self):
         args = ["synthetic"]
-        argv = net.probe_command(args)
+        boundary = net.launcher.production(fixture=net.launcher.sealed_fixture([], {"f": 5}))  # nothing launched
+        argv = net.probe_command(boundary, args)
+        self.assertEqual(boundary.profile, "production")
         self.assertIn("--unshare-all", argv)
+        self.assertIn("--seccomp", argv)
         self.assertNotIn("--share-net", argv)
         self.assertNotIn("--bind", argv)
         self.assertEqual(argv[-1], "synthetic")

@@ -145,11 +145,12 @@ class SandboxTests(unittest.TestCase):
             with anchor.anchor(str(root)) as (fd, baseline):
                 inventory = sealed_copy.expected_inventory(baseline)
                 with sealed_copy.staged(fd, baseline) as (directories, sealed):
+                    launch = sealed_copy.boundary(directories, sealed)
                     (root / "extra.txt").write_bytes(b"late host file")
                     result = subprocess.run(
-                        sealed_copy.command(directories, sealed, inventory), cwd="/",
+                        sealed_copy.command(launch, inventory), cwd="/",
                         env={"LANG": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
-                        pass_fds=tuple(sealed.values()), close_fds=True, timeout=10, check=False)
+                        pass_fds=launch.pass_fds(), close_fds=True, timeout=10, check=False)
         checks = sealed_copy.decode(result)
         self.assertEqual(checks, dict.fromkeys(sealed_copy.CHILD, True))
 
@@ -161,6 +162,7 @@ class SandboxTests(unittest.TestCase):
             with anchor.anchor(str(root)) as (fd, baseline):
                 inventory = sealed_copy.expected_inventory(baseline)
                 with sealed_copy.staged(fd, baseline) as (directories, sealed):
+                    launch = sealed_copy.boundary(directories, sealed)
                     os.link(root / "fixture.txt", alias)
                     with open(alias, "r+b") as out:  # same inode, no truncation
                         out.write(b"mutated synthetic!")
@@ -168,9 +170,9 @@ class SandboxTests(unittest.TestCase):
                     self.assertEqual((root / "fixture.txt").read_bytes(), b"mutated synthetic!")
                     self.assertEqual(os.pread(sealed["fixture.txt"], 1024, 0), b"original synthetic")
                     result = subprocess.run(
-                        sealed_copy.command(directories, sealed, inventory), cwd="/",
+                        sealed_copy.command(launch, inventory), cwd="/",
                         env={"LANG": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
-                        pass_fds=tuple(sealed.values()), close_fds=True, timeout=10, check=False)
+                        pass_fds=launch.pass_fds(), close_fds=True, timeout=10, check=False)
         self.assertEqual(sealed_copy.decode(result), dict.fromkeys(sealed_copy.CHILD, True))
 
 

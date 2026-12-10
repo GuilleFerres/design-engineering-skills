@@ -25,7 +25,8 @@ class UnitTests(unittest.TestCase):
     def test_descend_restores_the_builder(self):
         original = net.probe_command
         with desc.descend(net, "probe_command", 1) as relayed:
-            self.assertIn(desc.RELAY, net.probe_command(["x"]))
+            boundary = net.launcher.production(fixture=net.launcher.sealed_fixture([], {"f": 5}))
+            self.assertIn(desc.RELAY, net.probe_command(boundary, ["x"]))
         self.assertEqual(len(relayed), 1)
         self.assertIs(net.probe_command, original)
 

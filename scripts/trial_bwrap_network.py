@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 PAYLOAD = r'''
@@ -92,9 +93,8 @@ def positive_control(s, token):
         return s.recv(128) == token
 
 
-def probe_command(args):
-    return startup.probe_command()[:-3] + [
-        "--", "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD, *args]
+def probe_command(boundary, args):
+    return boundary.python(PAYLOAD, *args)
 
 
 def network_probe():
@@ -126,9 +126,13 @@ def network_probe():
                 ("tcp_ipv4", "tcp_ipv6", "udp_ipv4", "udp_ipv6")
             ] + [path, abstract, token]
             try:
-                result = subprocess.run(probe_command(args), cwd="/", env={"LANG": "C"},
+                fixture = stack.enter_context(launcher.synthetic_fixture(
+                    Path(directory) / "atlas", {"fixture.txt": b"network fixture"}))
+                boundary = launcher.production(fixture=fixture)
+                result = subprocess.run(probe_command(boundary, args), cwd="/", env={"LANG": "C"},
                                         stdin=subprocess.DEVNULL, capture_output=True,
-                                        close_fds=True, timeout=10, check=False)
+                                        pass_fds=boundary.pass_fds(), close_fds=True,
+                                        timeout=10, check=False)
                 if result.returncode or result.stderr:
                     report.update(network="failed", reason="payload_failed")
                 else:

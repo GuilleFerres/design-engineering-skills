@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 PAYLOAD = r'''
@@ -34,17 +36,31 @@ EXPECTED_REASON = {
 }
 
 
-def command(backend, marker, extra=()):
-    base = startup.probe_command()[:-3]
-    return ([backend] + base[1:] + ["--cap-drop", "ALL", "--bind", str(marker), "/marker"]
-            + list(extra) + ["--", "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD])
+def boundary(fixture, marker, backend=None, absent=None):
+    """The production base plus the typed variants each scenario needs."""
+    variants = [experiments.WritableMarker(str(marker))]
+    if backend is not None:
+        variants.append(experiments.BackendOverride(backend))
+    if absent is not None:
+        variants.append(experiments.HostBinds((experiments.HostBind(absent, "/absent", "ro"),)))
+    return experiments.build(fixture=fixture, variants=tuple(variants),
+                             justification="I10: each launcher failure must block before the payload")
 
 
-def launch(argv):
+def command(launch_boundary):
+    return launch_boundary.python(PAYLOAD)
+
+
+def launch(launch_boundary):
+    return classify(command(launch_boundary), launch_boundary.pass_fds())
+
+
+def classify(argv, pass_fds=()):
     """Blocked means the launcher refused or failed before the payload ran."""
     try:
-        result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                                capture_output=True, close_fds=True, timeout=20, check=False)
+        result = subprocess.run(argv, cwd="/", env={"LANG": "C"},
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                pass_fds=pass_fds, close_fds=True, timeout=20, check=False)
     except OSError as exc:
         return {"blocked": True, "reason": type(exc).__name__, "stdout": b""}
     if result.returncode != 0:
@@ -53,11 +69,11 @@ def launch(argv):
     return {"blocked": False, "reason": None, "stdout": result.stdout}
 
 
-def scenario(name, base):
+def scenario(name, base, fixture):
     marker = base / ("marker-" + name)
     marker.mkdir(mode=0o700)
-    backend = startup.BWRAP
-    extra = ()
+    backend = None
+    absent = None
     if name == "backend_absent":
         backend = str(base / "missing" / "bwrap")
     elif name == "backend_not_executable":
@@ -69,10 +85,10 @@ def scenario(name, base):
         shutil.copyfile(startup.BWRAP, backend)
         os.chmod(backend, 0o700)
     elif name == "invalid_mount":
-        extra = ("--ro-bind", str(base / ("absent-" + secrets.token_hex(6))), "/absent")
+        absent = str(base / ("absent-" + secrets.token_hex(6)))
     elif name != "control":
         raise ValueError("Unknown scenario")
-    outcome = launch(command(backend, marker, extra))
+    outcome = launch(boundary(fixture, marker, backend, absent))
     ran = (marker / "ran").exists() or b"PAYLOAD_RAN" in outcome["stdout"]
     return outcome, ran
 
@@ -80,13 +96,17 @@ def scenario(name, base):
 def run(base):
     checks = {}
     observed = {}
-    outcome, ran = scenario("control", base)
-    checks["control_payload_ran"] = not outcome["blocked"] and ran
-    for name in SCENARIOS:
-        outcome, ran = scenario(name, base)
-        checks[name + "_blocked"] = outcome["blocked"] and not ran and EXPECTED_REASON[name](outcome)
-        observed[name] = outcome["reason"]
+    with launcher.synthetic_fixture(base / "atlas", {"fixture.txt": b"fail closed fixture"}) as fixture:
+        outcome, ran = scenario("control", base, fixture)
+        checks["control_payload_ran"] = not outcome["blocked"] and ran
+        for name in SCENARIOS:
+            checks[name + "_blocked"], observed[name] = blocked(name, base, fixture)
     return checks, observed
+
+
+def blocked(name, base, fixture):
+    outcome, ran = scenario(name, base, fixture)
+    return outcome["blocked"] and not ran and EXPECTED_REASON[name](outcome), outcome["reason"]
 
 
 def probe():

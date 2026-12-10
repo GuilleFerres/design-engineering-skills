@@ -15,10 +15,14 @@ import json
 import secrets
 import select
 import socket
+from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 PAYLOAD = r'''
@@ -117,10 +121,16 @@ def host_addresses():
     return ipv4, ipv6
 
 
-def command(args, share_net=False):
-    base = startup.probe_command()[:-3]
-    extra = ["--share-net"] if share_net else []
-    return base + extra + ["--", "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD, *args]
+def boundary_for(fixture, share_net):
+    if not share_net:
+        return launcher.production(fixture=fixture)
+    # The control differs from the isolated run by this one variant only.
+    return experiments.build(fixture=fixture, variants=(experiments.ShareNet(),),
+                             justification="I08 control: the same payload must reach every receiver")
+
+
+def command(boundary, args):
+    return boundary.python(PAYLOAD, *args)
 
 
 def decode_checks(stdout):
@@ -182,6 +192,10 @@ def observe(share_net):
         raise OSError("no non-loopback IPv4 and global IPv6 address")
     token = secrets.token_hex(16)
     with ExitStack() as stack:
+        directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="des-net-ext-", dir="/tmp"))
+        fixture = stack.enter_context(launcher.synthetic_fixture(
+            Path(directory) / "atlas", {"fixture.txt": b"network fixture"}))
+        boundary = boundary_for(fixture, share_net)
         listeners = {
             "tcp_ipv4": receiver(stack, socket.AF_INET, socket.SOCK_STREAM, (ipv4, 0)),
             "udp_ipv4": receiver(stack, socket.AF_INET, socket.SOCK_DGRAM, (ipv4, 0)),
@@ -195,9 +209,10 @@ def observe(share_net):
             return observed
         ports = [str(listeners[k].getsockname()[1]) for k in RECEIVERS]
         args = [ipv4, ipv6, ports[0], ports[1], ports[2], ports[3], token]
-        result = subprocess.run(command(args, share_net), cwd="/", env={"LANG": "C"},
+        result = subprocess.run(command(boundary, args), cwd="/", env={"LANG": "C"},
                                 stdin=subprocess.DEVNULL, capture_output=True,
-                                close_fds=True, timeout=20, check=False)
+                                pass_fds=boundary.pass_fds(), close_fds=True,
+                                timeout=20, check=False)
         if result.returncode == 0 and not result.stderr:
             observed["child"] = decode_checks(result.stdout)
         expected = dns_query(token)

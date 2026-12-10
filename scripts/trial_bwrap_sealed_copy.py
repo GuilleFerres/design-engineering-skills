@@ -18,7 +18,6 @@ import sys
 import tempfile
 
 import trial_bwrap_anchor as anchor
-import trial_bwrap_anchor_mount as anchored
 import trial_bwrap_probe as startup
 from trial_bwrap_mounts import identity
 
@@ -175,11 +174,14 @@ def mount_args(directories, sealed, target=TARGET, executables=frozenset()):
     return args + ["--remount-ro", target]
 
 
-def command(directories, sealed, inventory):
-    return (startup.probe_command()[:-3] + ["--cap-drop", "ALL"]
-            + mount_args(directories, sealed)
-            + ["--", "/usr/bin/python3", "-I", "-B", "-c",
-               anchored.BOOTSTRAP, PAYLOAD, json.dumps(inventory, sort_keys=True)])
+def boundary(directories, sealed):
+    # Imported here: the launcher itself builds on mount_args from this module.
+    import trial_bwrap_launcher as launcher
+    return launcher.production(fixture=launcher.sealed_fixture(directories, sealed))
+
+
+def command(launch, inventory):
+    return launch.python(PAYLOAD, json.dumps(inventory, sort_keys=True))
 
 
 def decode(result):
@@ -241,9 +243,10 @@ def run(base):
             (root / "fixture.txt").write_bytes(b"mutated synthetic!")
             checks["host_change_after_seal_applied"] = (
                 (root / "fixture.txt").read_bytes() == b"mutated synthetic!")
-            result = subprocess.run(command(directories, sealed, inventory), cwd="/",
+            launch = boundary(directories, sealed)
+            result = subprocess.run(command(launch, inventory), cwd="/",
                                     env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                                    capture_output=True, pass_fds=tuple(sealed.values()),
+                                    capture_output=True, pass_fds=launch.pass_fds(),
                                     close_fds=True, timeout=10, check=False)
             checks.update(decode(result))
             kept = tuple(sealed.values())

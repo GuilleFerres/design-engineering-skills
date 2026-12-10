@@ -173,3 +173,38 @@ Comparación diferencial en este equipo, con la salida previa capturada antes de
 Suite: 476/476, OK.
 
 Observación de significado: en inherited_fds, la ejecución aislada usa ahora un perfil experimental (`leaked_fds`), porque filtrar descriptores no es una configuración de producción. Su argv es idéntico al de producción; solo cambian los descriptores pasados.
+
+**9b.3**: migración del grupo 2.
+
+`launcher.synthetic_fixture(root, files)` prepara, ancla y sella una fixture sintética privada para los probes cuya propiedad no la usa, porque la base de producción siempre monta una.
+
+Cambios por probe:
+- **network y processes**: producción.
+- **network_external**: producción, y su control es `ShareNet` sobre la misma spec. Un test fija que el argv del control es el del aislado más `--share-net`, y nada más.
+- **sealed_copy**: producción; añade el filtro seccomp.
+- **fail_closed**: perfil experimental en todos sus escenarios:
+  - siempre `WritableMarker`;
+  - `BackendOverride` para backend ausente, no ejecutable o sin confinamiento;
+  - `HostBinds` de una ruta inexistente para el montaje inválido.
+
+  Ahora los escenarios de namespace y de montaje prueban el lanzador real con la base completa.
+- **bind_mounts**: perfil experimental `HostBinds`, con el directorio base en modo rw, `/scripts` en modo ro y el bind de cada escenario. Su fixture sellada vive fuera del directorio que se compara por huellas.
+
+En network, network_external y processes, el builder conserva su nombre (`probe_command` o `command`), ahora con un Boundary como primer argumento, para que descendants pueda seguir interceptándolo.
+
+Comparación diferencial en este equipo frente a la salida previa capturada antes de migrar. Todos los probes dan los mismos checks y valores, y en fail_closed también los mismos motivos observados:
+
+| Probe | Checks |
+|---|---|
+| sealed_copy | 10/10 |
+| network | 14/14 |
+| network_external | 13/13 |
+| processes | 25/25 |
+| fail_closed | 5/5 |
+| bind_mounts | 6/6 |
+
+descendants sigue en observed_success con 31/31 sobre los builders migrados. Suite: 476/476, OK.
+
+Límites de la comparación:
+- Los informes de network solo exponen booleanos, así que no se comparó el errno de cada llamada, como pedía el criterio de 9b.0. Exponerlo requeriría cambiar el payload; queda pendiente para 9b.6.
+- En processes, `secret_environment_absent` y `private_fd_absent` tienen ahora una tercera causa (BOOTSTRAP), además de `--clearenv` y de `close_fds`. Se tratará en 9b.5.

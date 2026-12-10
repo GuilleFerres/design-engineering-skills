@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 # The same fixed checks run in the initial process, child and grandchild.
@@ -66,10 +67,8 @@ CHECKS = frozenset(("pid_namespace_distinct", "host_process_hidden",
 LEVELS = ("parent", "child", "grandchild")
 
 
-def probe_command(args):
-    return startup.probe_command()[:-3] + [
-        "--cap-drop", "ALL", "--", "/usr/bin/python3", "-I", "-B", "-c",
-        PAYLOAD, "2", *args]
+def probe_command(boundary, args):
+    return boundary.python(PAYLOAD, "2", *args)
 
 
 def decode_checks(stdout):
@@ -108,11 +107,14 @@ def process_probe():
                 args = [os.readlink("/proc/self/ns/pid"), str(os.getpid()),
                         host_start, str(secret), str(handle.fileno()),
                         str(info.st_dev), str(info.st_ino)]
-                result = subprocess.run(
-                    probe_command(args), cwd="/",
-                    env={"LANG": "C", "DES_SYNTHETIC_SECRET": "synthetic"},
-                    stdin=subprocess.DEVNULL, capture_output=True,
-                    close_fds=True, timeout=12, check=False)
+                with launcher.synthetic_fixture(Path(directory) / "atlas",
+                                                {"fixture.txt": b"process fixture"}) as fixture:
+                    boundary = launcher.production(fixture=fixture)
+                    result = subprocess.run(
+                        probe_command(boundary, args), cwd="/",
+                        env={"LANG": "C", "DES_SYNTHETIC_SECRET": "synthetic"},
+                        stdin=subprocess.DEVNULL, capture_output=True,
+                        pass_fds=boundary.pass_fds(), close_fds=True, timeout=12, check=False)
                 if result.returncode or result.stderr:
                     report.update(processes="failed", reason="payload_failed")
                 else:

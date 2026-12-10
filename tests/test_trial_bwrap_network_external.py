@@ -32,11 +32,16 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(query[-4:], struct.pack("!HH", 1, 1))
 
     def test_isolated_command_has_no_shared_network(self):
-        argv = ext.command(("192.0.2.1", "2001:db8::1", "1", "2", "3", "4", "t"))
+        fixture = ext.launcher.sealed_fixture([], {"f": 5})  # nothing launched
+        isolated = ext.boundary_for(fixture, share_net=False)
+        argv = ext.command(isolated, ("192.0.2.1", "2001:db8::1", "1", "2", "3", "4", "t"))
+        self.assertEqual(isolated.profile, "production")
         self.assertIn("--unshare-all", argv)
         self.assertNotIn("--share-net", argv)
-        control = ext.command(("x",), share_net=True)
-        self.assertEqual(control[control.index("--") - 1], "--share-net")
+        control = ext.boundary_for(fixture, share_net=True)
+        self.assertEqual(control.profile, "experimental:share_net")
+        # The control differs from the isolated run by exactly one flag.
+        self.assertEqual(control.args, isolated.args + ("--share-net",))
 
     def test_selected_addresses_are_not_loopback_or_link_local(self):
         if not has_addresses():

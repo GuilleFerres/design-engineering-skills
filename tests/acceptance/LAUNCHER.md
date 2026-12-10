@@ -229,3 +229,30 @@ Comparación diferencial en este equipo, con la salida previa capturada antes de
 Cambios de significado:
 - minimal_runtime y active_runtime se ejecutan ahora bajo el filtro seccomp. El inventario de raíz sigue siendo exactamente `.`, `..` y `runtime`, sin `/usr`.
 - En descendants, los relés intermedios arrancan con los FD mayores que 2 cerrados (D6). Un test real lo observa con un descriptor filtrado a propósito (`LeakedFds`): el relé situado tras BOOTSTRAP solo tiene 0, 1 y 2, y con el orden antiguo (`NoBootstrap`) hereda el filtrado. Antes de 9b.4, los intermedios heredaban todo lo que Bubblewrap dejara abierto. En los builders migrados el resultado fue idéntico, porque Bubblewrap no deja al hijo los FD de la fixture ni el del filtro. filesystem conserva el orden antiguo hasta que se migre en el grupo 4.
+
+**9b.4 (grupo 3)**: adaptador de captura.
+- `trial_bwrap_lifecycle._capture_fixed` solo acepta un `Launch(argv, pass_fds, profile)` construido desde un Boundary con `info_fd`, mediante `launch_factory` o `production_launch`. Rechaza el argv libre y los lanzamientos sin el FD de info antes de llamar a Popen.
+- Los FD pasados son los de la fixture, el de info y el seccomp rebobinado.
+- No cambian la identificación por pidfd, el byte «G» por stdin, la escritura continua ni la cancelación.
+
+Migración por probe:
+- lifecycle, evidence e invalid_output: producción, con `life.private_fixture`.
+- supervisor_crash y supervisor_signals: construyen la fixture y el Boundary dentro del proceso supervisor. El control `--as-pid-1` de crash pasa a ser la variante tipada `AsPid1`; un test fija que su argv es el de producción más exactamente esa bandera.
+- integration: solo se adaptó a la firma nueva. Su argv y sus FD no cambian (hay un test que lo fija); se migra con el grupo 4.
+
+Comparación diferencial en este equipo (escritor delegado, con la salida previa capturada antes de editar):
+
+| Probe | Checks | Observaciones |
+|---|---|---|
+| lifecycle | 45/45 idénticos | 60/60 campos idénticos, incluidos sha256 y bytes de stdout/stderr de los 5 modos |
+| evidence | 45/45 | sin campo de observaciones |
+| invalid_output | 30/30 | reason, retained_bytes y checkpoint idénticos |
+| supervisor_crash | 10/10 | idénticas |
+| supervisor_signals | 16/16 | idénticas |
+| integration | 25/25 | sin campo de observaciones |
+
+En invalid_output solo cambia `elapsed_seconds`: los casos cortos tardan unos 8 ms más, de forma sistemática en tres repeticiones, probablemente por el segundo exec de BOOTSTRAP. No se observó cambio de significado: PID, PPID, stdin, salidas y hashes son iguales.
+
+Suite: 495/495, OK. Comprobación del padre: lifecycle 45/45 y suite completa OK.
+
+Pendiente: los informes todavía no publican `launcher_profile` ni `launcher_digest` (diseño 5.6). Se añadirán en 9b.7 para todos los probes a la vez.

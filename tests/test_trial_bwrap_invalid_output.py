@@ -35,7 +35,25 @@ class ReportTests(unittest.TestCase):
 
     def test_unknown_case_rejected(self):
         with self.assertRaises(ValueError):
-            invalid.command("other", 3)
+            invalid.command(None, "other")
+
+    def test_launch_is_production(self):
+        # The counter control (MAX_CALLS=None) changes only the policy, never
+        # the launch: both runs use the same production Boundary.
+        from test_trial_bwrap_lifecycle import assert_production_launch, recorder
+        for max_calls in (invalid.MAX_CALLS, None):
+            with self.subTest(max_calls=max_calls), \
+                    tempfile.TemporaryDirectory(prefix="des-invalid-output-test-", dir="/tmp") as directory:
+                root = Path(directory) / "store"
+                root.mkdir(mode=0o700)
+                seen = []
+                with patch.object(invalid, "MAX_CALLS", max_calls), \
+                        patch.object(invalid.life, "_capture_fixed", side_effect=recorder({"reason": None}, seen)):
+                    invalid.run_case(root, "not_json")
+                launch, info_fd, policy = seen[0]
+                assert_production_launch(self, launch, info_fd,
+                                         [invalid.PAYLOAD, "not_json", str(invalid.LATE_DELAY)])
+                self.assertEqual(policy.max_calls, max_calls)
 
 
 @unittest.skipUnless(bwrap_ready(), "Bubblewrap startup not available")

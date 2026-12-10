@@ -1,4 +1,11 @@
-"""B01.2e: bounded lifecycle observations for fixed synthetic workloads only."""
+"""B01.2e: bounded lifecycle observations for fixed synthetic workloads only.
+
+Since B01.4 9b.4 every capture launches a Boundary from the single launcher
+(production unless a probe's negative control names a typed experimental
+variant); _capture_fixed receives a Launch derived from it.
+"""
+from collections import namedtuple
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -7,9 +14,11 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 from trial_bwrap_supervisor import ResourcePolicy, CaptureBudget
 
@@ -17,6 +26,11 @@ LIMIT = 4096
 TIMEOUT = 4.0
 CLEANUP = 2.0
 SCENARIOS = ("normal", "orphan", "timeout", "stdout_limit", "stderr_limit")
+# The production base always mounts a sealed fixture; these probes do not use it.
+FIXTURE_FILES = {"fixture.txt": b"synthetic lifecycle fixture"}
+# argv and descriptors of one capture launch; profile None only for the
+# group 4 probes that still build their own argv (B01.4 9b.4, LAUNCHER.md 3).
+Launch = namedtuple("Launch", ("argv", "pass_fds", "profile"))
 PAYLOAD = r'''
 import os, sys, time
 mode, host_ns = sys.argv[1:]
@@ -73,13 +87,43 @@ else:
 '''
 
 
-def probe_command(mode, host_ns, info_fd):
+def probe_command(boundary, mode, host_ns):
     if mode not in SCENARIOS:
         raise ValueError("Unknown synthetic scenario")
-    return startup.probe_command()[:-3] + [
-        # No --as-pid-1: an exec'd PID 1 survives supervisor death (I11).
-        "--cap-drop", "ALL", "--info-fd", str(info_fd), "--",
-        "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD, mode, host_ns]
+    # Production has no --as-pid-1: an exec'd PID 1 survives supervisor death (I11).
+    return boundary.python(PAYLOAD, mode, host_ns)
+
+
+@contextmanager
+def private_fixture(prefix):
+    """A sealed synthetic fixture in a private temporary directory."""
+    with tempfile.TemporaryDirectory(prefix=prefix, dir="/tmp") as directory:
+        with launcher.synthetic_fixture(Path(directory) / "atlas", FIXTURE_FILES) as fixture:
+            yield fixture
+
+
+def launch(boundary, argv):
+    """A capture launch of an argv the boundary built, with its descriptors.
+
+    pass_fds() rewinds the seccomp filter, so build it right before launching.
+    """
+    argv = list(argv)
+    args = list(boundary.args)
+    if boundary.spec.info_fd is None or argv[:len(args)+1] != args + ["--"]:
+        raise ValueError("Launch not derived from an --info-fd boundary")
+    return Launch(argv, boundary.pass_fds(), boundary.profile)
+
+
+def launch_factory(make_boundary, argv_of):
+    """_capture_fixed factory: make_boundary(info_fd) -> Boundary, argv_of(boundary) -> argv."""
+    def build(info_fd):
+        boundary = make_boundary(info_fd)
+        return launch(boundary, argv_of(boundary))
+    return build
+
+
+def production_launch(fixture, argv_of):
+    return launch_factory(lambda fd: launcher.production(fixture=fixture, info_fd=fd), argv_of)
 
 
 def pidfd_exited(fd):
@@ -127,7 +171,11 @@ def cancel_pid1(fd):
 
 
 def capture(mode, host_ns, policy=None, sink=None):
-    return _capture_fixed(lambda fd: probe_command(mode, host_ns, fd), policy, sink)
+    if mode not in SCENARIOS:
+        raise ValueError("Unknown synthetic scenario")
+    with private_fixture("des-lifecycle-") as fixture:
+        return _capture_fixed(production_launch(fixture, lambda b: probe_command(b, mode, host_ns)),
+                              policy, sink)
 
 
 def _stream_retained(budget, sink, name, before):
@@ -148,8 +196,11 @@ def _stream_retained(budget, sink, name, before):
         budget.stop("evidence_write_failed")
 
 
-def _capture_fixed(command_factory, policy=None, sink=None):
-    """Internal trusted probe adapter; not an agent execution API."""
+def _capture_fixed(launch_factory, policy=None, sink=None):
+    """Internal trusted probe adapter; not an agent execution API.
+
+    launch_factory(info_fd) returns the Launch to start; it must pass info_fd.
+    """
     policy = policy if policy is not None else ResourcePolicy(TIMEOUT, LIMIT)
     if sink is not None and set(sink) != {"stdout", "stderr"}:
         raise ValueError("Sink requires stdout and stderr")
@@ -158,10 +209,13 @@ def _capture_fixed(command_factory, policy=None, sink=None):
     start = time.monotonic()
     info_r, info_w = os.pipe()
     try:
-        proc = subprocess.Popen(command_factory(info_w), cwd="/",
+        spec = launch_factory(info_w)
+        if type(spec) is not Launch or info_w not in spec.pass_fds:
+            raise ValueError("Capture launch must pass its --info-fd")
+        proc = subprocess.Popen(spec.argv, cwd="/",
                                 env={"LANG": "C"}, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                close_fds=True, pass_fds=(info_w,), bufsize=0,
+                                close_fds=True, pass_fds=spec.pass_fds, bufsize=0,
                                 start_new_session=True)
     except BaseException:
         os.close(info_r)
@@ -242,6 +296,7 @@ def _capture_fixed(command_factory, policy=None, sink=None):
             "launcher_killed": killed,
             "pid1_identified": pidfd is not None, "pid1_signal_sent": pid1_signal_sent,
             "pid1_exit_observed": pid1_exit_observed,
+            "launcher_profile": spec.profile,
             "elapsed_seconds": time.monotonic()-start}
 
 

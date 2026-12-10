@@ -86,6 +86,33 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(set(checks), integration.EXPECTED)
             self.assertTrue(all(checks.values()))
 
+    def test_capture_launch_unchanged_until_group_4(self):
+        # Integration still builds its own argv (group 4, not migrated yet):
+        # the adapter passes exactly that argv and only the info descriptor.
+        import os
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            base = Path(directory)
+            runtime = base / "runtime"
+            runtime.mkdir()
+            seen = []
+            def capture(factory, policy, sink):
+                r, w = os.pipe()
+                try:
+                    seen.append((factory(w), w))
+                finally:
+                    os.close(r)
+                    os.close(w)
+                return streaming(self.result())(sink=sink)
+            with patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)), patch.object(integration.life, "_capture_fixed", side_effect=capture):
+                integration.run(base)
+        launch, w = seen[0]
+        self.assertIs(type(launch), integration.life.Launch)
+        self.assertEqual(launch.pass_fds, (w,))
+        self.assertIsNone(launch.profile)
+        self.assertEqual(launch.argv[:launch.argv.index("--")][-1:], ["/"])
+        self.assertIn(str(w), launch.argv)
+        self.assertEqual(launch.argv[-3], integration.PAYLOAD)
+
     def test_failure_remains_unsealed(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             base = Path(directory)

@@ -4,7 +4,8 @@ A fixed payload inside Bubblewrap writes a valid stream-json prefix, then one
 invalid item (non-JSON line, invalid UTF-8, unknown event type, duplicated
 tool_use id, or a line longer than the stream limit), forks a persistent
 descendant and, after a delay, writes a late marker. The supervisor captures
-with the shared lifecycle adapter and the stream counter enabled, writing
+with the shared lifecycle adapter (production Boundary of the single
+launcher) and the stream counter enabled, writing
 through to a B16 trial in a temporary store. Each case must stop on the
 expected reason before the late marker, terminate the sandbox and leave the
 partial evidence covered by a "blocked" checkpoint. A valid control run with
@@ -76,12 +77,10 @@ os.write(1, b'{"type":"system","subtype":"late"}\n')
 '''
 
 
-def command(mode, info_fd):
+def command(boundary, mode):
     if mode not in CASES and mode != CONTROL:
         raise ValueError("Unknown synthetic case")
-    return startup.probe_command()[:-3] + [
-        "--cap-drop", "ALL", "--info-fd", str(info_fd), "--",
-        "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD, mode, str(LATE_DELAY)]
+    return boundary.python(PAYLOAD, mode, str(LATE_DELAY))
 
 
 def survivors():
@@ -96,8 +95,10 @@ def run_case(root, mode):
     trial = storage.allocate(root)
     with storage.locked(trial):
         storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I12-" + mode)
-        with evidence.streams(trial) as sink:
-            result = life._capture_fixed(lambda fd: command(mode, fd), policy, sink)
+        with life.private_fixture("des-invalid-output-fixture-") as fixture, \
+                evidence.streams(trial) as sink:
+            result = life._capture_fixed(life.production_launch(fixture, lambda b: command(b, mode)),
+                                         policy, sink)
         if result["reason"] is not None:
             storage.checkpoint(trial, "blocked")
     stored = {name: (trial / "evidence" / f"synthetic-{name}.bin").read_bytes()

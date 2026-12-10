@@ -8,7 +8,52 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import trial_bwrap_anchor_mount as anchored
+import trial_bwrap_launcher as launcher
 import trial_bwrap_lifecycle as life
+
+
+def recorder(result, seen):
+    """Replacement for _capture_fixed: build the launch for a real info
+    descriptor while the probe's fixture is alive, stream the result."""
+    def capture(factory, policy=None, sink=None):
+        r, w = os.pipe()
+        try:
+            seen.append((factory(w), w, policy))
+        finally:
+            os.close(r)
+            os.close(w)
+        if sink is not None:
+            for stream in ("stdout", "stderr"):
+                sink[stream].write(result.get(stream, b""))
+                sink[stream].flush()
+        return result
+    return capture
+
+
+def assert_production_launch(test, launch, info_fd, payload_args):
+    """The launch is a production Boundary: full base, sealed fixture,
+    seccomp, the capture's --info-fd and the closing bootstrap."""
+    test.assertIs(type(launch), life.Launch)
+    test.assertEqual(launch.profile, "production")
+    argv = launch.argv
+    options = argv[:argv.index("--")]
+    for flag in ("--unshare-all", "--disable-userns", "--die-with-parent", "--new-session",
+                 "--clearenv", "--remount-ro"):
+        test.assertIn(flag, options)
+    test.assertEqual(options[options.index("--cap-drop")+1], "ALL")
+    test.assertEqual(options[options.index("--info-fd")+1], str(info_fd))
+    test.assertIn("/atlas", options)
+    test.assertNotIn("--as-pid-1", options)
+    test.assertNotIn("--share-net", options)
+    seccomp_fd = int(options[options.index("--seccomp")+1])
+    test.assertEqual(argv[len(options):len(options)+6],
+                     ["--", launcher.PYTHON, "-I", "-B", "-c", anchored.BOOTSTRAP])
+    test.assertEqual(argv[len(options)+6:], list(payload_args))
+    test.assertIn(info_fd, launch.pass_fds)
+    test.assertIn(seccomp_fd, launch.pass_fds)
+    # Sealed fixture descriptors travel too.
+    test.assertGreater(len(launch.pass_fds), 2)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -33,13 +78,36 @@ class LifecycleTests(unittest.TestCase):
                     stderr=err, retained_bytes=len(out)+len(err), elapsed_seconds=1)
 
     def test_fixed_command(self):
-        argv = life.probe_command("timeout", "pid:synthetic", 9)
-        self.assertNotIn("--as-pid-1", argv)
-        self.assertIn("--die-with-parent", argv)
-        self.assertIn("--unshare-all", argv)
-        self.assertNotIn("--share-net", argv)
+        seen = []
+        with patch.object(life, "_capture_fixed", side_effect=recorder(self.example("timeout"), seen)):
+            life.capture("timeout", "pid:synthetic")
+        launch, info_fd, _ = seen[0]
+        assert_production_launch(self, launch, info_fd, [life.PAYLOAD, "timeout", "pid:synthetic"])
         with self.assertRaises(ValueError):
-            life.probe_command("arbitrary", "synthetic", 9)
+            life.probe_command(None, "arbitrary", "synthetic")
+        with patch.object(life, "_capture_fixed") as capture, self.assertRaises(ValueError):
+            life.capture("arbitrary", "synthetic")
+        capture.assert_not_called()
+
+    def test_launch_must_derive_from_boundary(self):
+        with life.private_fixture("des-lifecycle-test-") as fixture:
+            boundary = launcher.production(fixture=fixture, info_fd=9)
+            with self.assertRaises(ValueError):
+                life.launch(boundary, ["/bin/true"])
+            with self.assertRaises(ValueError):
+                life.launch(launcher.production(fixture=fixture), list(boundary.args) + ["--", "/bin/true"])
+            launch = life.launch(boundary, boundary.python("pass"))
+        self.assertEqual(launch.profile, "production")
+
+    def test_capture_requires_launch_with_info_fd(self):
+        # Free argv (the old factory shape) and launches that do not pass the
+        # capture's --info-fd are refused before any process starts.
+        with patch.object(life.subprocess, "Popen") as popen:
+            for factory in (lambda fd: ["/bin/true"],
+                            lambda fd: life.Launch(["/bin/true"], (), None)):
+                with self.assertRaises(ValueError):
+                    life._capture_fixed(factory)
+        popen.assert_not_called()
 
     def test_expected_scenarios(self):
         for mode in life.SCENARIOS:
@@ -138,8 +206,8 @@ class LifecycleTests(unittest.TestCase):
     def test_capture_real_bounded_subprocess(self):
         # Exercise the actual selector and pidfd on our own fixed child.
         command = [sys.executable, "-c", "import os,time; os.read(0,1); os.write(2,b'x'*8192); time.sleep(3)"]
-        with patch.object(life, "probe_command", return_value=command), patch.object(life, "identify_pid1", side_effect=lambda proc, fd, deadline: os.pidfd_open(proc.pid)):
-            result = life.capture("stderr_limit", "synthetic")
+        with patch.object(life, "identify_pid1", side_effect=lambda proc, fd, deadline: os.pidfd_open(proc.pid)):
+            result = life._capture_fixed(lambda fd: life.Launch(command, (fd,), None))
         self.assertEqual(result["reason"], "output_limit")
         self.assertEqual(result["overflow_stream"], "stderr")
         self.assertEqual(result["retained_bytes"], life.LIMIT)

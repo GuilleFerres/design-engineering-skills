@@ -40,6 +40,16 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(self.probe_with(checks)["supervisor_signals"], "failed")
 
 
+class LaunchTests(unittest.TestCase):
+    def test_supervisor_launch_is_production(self):
+        # Same launch factory as the crash probe, never the AsPid1 control;
+        # its production profile is asserted in test_trial_bwrap_supervisor_crash.
+        self.assertIn("crash.launch_factory(fixture, payload)", signals.SUPERVISOR)
+        self.assertIn("launcher.synthetic_fixture(", signals.SUPERVISOR)
+        for raw in ("--cap-drop", "--info-fd", "probe_command", "as_pid_1", "experiments"):
+            self.assertNotIn(raw, signals.SUPERVISOR)
+
+
 @unittest.skipUnless(bwrap_ready(), "Bubblewrap startup not available")
 class RealSignalTests(unittest.TestCase):
     def test_probe_observed_success(self):

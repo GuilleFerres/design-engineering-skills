@@ -134,8 +134,10 @@ def run(base):
             return checks
         host_ns = os.readlink("/proc/self/ns/pid")
         with evidence.streams(trial) as sink:
-            result = life._capture_fixed(lambda fd: command(config, plan, host_ns, secret, fd),
-                                         policy, sink)
+            # Own argv until group 4 of B01.4 9b.4: only the info descriptor passes.
+            result = life._capture_fixed(
+                lambda fd: life.Launch(command(config, plan, host_ns, secret, fd), (fd,), None),
+                policy, sink)
         checks.update(assess(result, policy))
         checks["fixture_unchanged"] = (fixture / "fixture.txt").read_bytes() == b"synthetic atlas"
         checks["protected_unchanged"] = secret.read_bytes() == b"synthetic protected"

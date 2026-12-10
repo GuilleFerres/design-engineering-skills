@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import trial_bwrap_lifecycle as life
 import trial_bwrap_probe as startup
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -32,24 +33,51 @@ if os.fork() == 0:
 os.execv("/usr/bin/sleep", ["sleep", "61"])
 '''
 
+# Sealed memfds are per process: the supervisor builds its own fixture and
+# Boundary at a path the harness owns (a killed supervisor cleans nothing).
 SUPERVISOR = r'''
 import sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import trial_bwrap_evidence as evidence
+import trial_bwrap_launcher as launcher
 import trial_bwrap_lifecycle as life
-import trial_bwrap_probe as startup
+import trial_bwrap_supervisor_crash as crash
 import trial_storage as storage
 from trial_bwrap_supervisor import ResourcePolicy
-payload, root = sys.argv[2:4]
+payload, root, fixture_root = sys.argv[2:5]
+as_pid_1 = sys.argv[5] == "1"
 trial = storage.allocate(root)
 with storage.locked(trial):
     storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I11")
-    with evidence.streams(trial) as sink:
-        life._capture_fixed(lambda fd: startup.probe_command()[:-3] + [
-            "--cap-drop", "ALL", "--info-fd", str(fd), "--",
-            "/usr/bin/python3", "-I", "-B", "-c", payload], ResourcePolicy(30, 4096), sink)
+    with launcher.synthetic_fixture(Path(fixture_root), life.FIXTURE_FILES) as fixture, \
+            evidence.streams(trial) as sink:
+        life._capture_fixed(crash.launch_factory(fixture, payload, as_pid_1), ResourcePolicy(30, 4096), sink)
     raise SystemExit("capture returned before the supervisor was killed")
 '''
+AS_PID_1_JUSTIFICATION = (
+    "I11 negative control: with --as-pid-1 the exec'd workload is the namespace "
+    "PID 1 and outlives the killed supervisor; sandbox_terminated must fail and "
+    "the harness must still kill every pinned survivor.")
+
+
+def launch_factory(fixture, payload, as_pid_1=False):
+    """Capture launch for the supervisor process: production Boundary, or the
+    typed experimental variant AsPid1 for the negative control only."""
+    if as_pid_1:
+        import trial_bwrap_experiments as experiments
+
+        def make(info_fd):
+            return experiments.build(fixture=fixture, variants=(experiments.AsPid1(),),
+                                     justification=AS_PID_1_JUSTIFICATION, info_fd=info_fd)
+        return life.launch_factory(make, lambda boundary: boundary.python(payload))
+    return life.production_launch(fixture, lambda boundary: boundary.python(payload))
+
+
+def fixture_root(root):
+    """Where the supervisor seals its fixture: a sibling of the store."""
+    root = Path(root)
+    return root.with_name(root.name + "-fixture")
 
 
 def children(pid):
@@ -108,10 +136,12 @@ def lock_free(trial, storage):
         return False
 
 
-def run(root, backup):
+def run(root, backup, as_pid_1=False):
+    """as_pid_1 selects the AsPid1 negative control (tests only)."""
     import trial_storage as storage
     supervisor = subprocess.Popen(
-        [sys.executable, "-I", "-B", "-c", SUPERVISOR, str(SCRIPTS), PAYLOAD, str(root)],
+        [sys.executable, "-I", "-B", "-c", SUPERVISOR, str(SCRIPTS), PAYLOAD, str(root),
+         str(fixture_root(root)), "1" if as_pid_1 else "0"],
         cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=True)
     pidfds = []

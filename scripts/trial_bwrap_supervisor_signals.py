@@ -30,13 +30,16 @@ INTERRUPTED_EXIT = 3
 
 SUPERVISOR = r'''
 import json, signal, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import trial_bwrap_evidence as evidence
+import trial_bwrap_launcher as launcher
 import trial_bwrap_lifecycle as life
-import trial_bwrap_probe as startup
+import trial_bwrap_supervisor_crash as crash
 import trial_storage as storage
 from trial_bwrap_supervisor import ResourcePolicy
-payload, root, handle_term = sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+payload, root, fixture_root = sys.argv[2:5]
+handle_term = sys.argv[5] == "1"
 if handle_term:
     # SIGTERM takes the same cleanup path as Ctrl+C.
     def on_term(signum, frame):
@@ -45,10 +48,10 @@ if handle_term:
 trial = storage.allocate(root)
 with storage.locked(trial):
     storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I11-SIGNAL")
-    with evidence.streams(trial) as sink:
-        result = life._capture_fixed(lambda fd: startup.probe_command()[:-3] + [
-            "--cap-drop", "ALL", "--info-fd", str(fd), "--",
-            "/usr/bin/python3", "-I", "-B", "-c", payload], ResourcePolicy(30, 4096), sink)
+    # Per-process memfds: fixture and production Boundary are built here.
+    with launcher.synthetic_fixture(Path(fixture_root), life.FIXTURE_FILES) as fixture, \
+            evidence.streams(trial) as sink:
+        result = life._capture_fixed(crash.launch_factory(fixture, payload), ResourcePolicy(30, 4096), sink)
     if result["reason"] is not None:
         storage.checkpoint(trial, "incomplete")
 print(json.dumps({k: result[k] for k in ("reason", "pid1_signal_sent", "pid1_exit_observed",
@@ -61,7 +64,7 @@ def run(root, scenario, handle_term=True):
     import trial_storage as storage
     supervisor = subprocess.Popen(
         [sys.executable, "-I", "-B", "-c", SUPERVISOR, str(SCRIPTS), crash.PAYLOAD, str(root),
-         "1" if handle_term else "0"],
+         str(crash.fixture_root(root)), "1" if handle_term else "0"],
         cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
     pidfds = []

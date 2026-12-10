@@ -73,6 +73,16 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(report["checkpoint"], "allocated")
         self.assertFalse(self.backup.exists())
 
+    def test_capture_launch_is_production(self):
+        # evidence inherits the lifecycle launch: a production Boundary.
+        from test_trial_bwrap_lifecycle import assert_production_launch, recorder
+        seen = []
+        with patch.object(ev.life, "_capture_fixed", side_effect=recorder(self.result("timeout"), seen)):
+            checks = ev.run_case(self.store, self.backup, "timeout", "pid:synthetic")
+        self.assertTrue(all(checks.values()))
+        launch, info_fd, _ = seen[0]
+        assert_production_launch(self, launch, info_fd, [ev.life.PAYLOAD, "timeout", "pid:synthetic"])
+
     def test_writer_lock_held_during_capture(self):
         def capture(*args, sink=None):
             with self.assertRaises(skills.Invalid):

@@ -18,7 +18,7 @@ def boundary():
 
 class UnitTests(unittest.TestCase):
     def test_at_depth_only_rewrites_the_payload_after_separator(self):
-        # Legacy shape without the bootstrap (filesystem, not migrated yet).
+        # Legacy shape without the bootstrap (no probe builder returns it since 9b.4).
         argv = ["/usr/bin/bwrap", "--unshare-all", "--", "/usr/bin/python3", "-I", "-B", "-c", "CODE", "a", "b"]
         out = desc.at_depth(argv, 2)
         self.assertEqual(out[:3], argv[:3])
@@ -48,6 +48,18 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(argv[separator + 1:], ["/usr/bin/python3", "-I", "-B", "-c", desc.BOOTSTRAP,
                                                 desc.RELAY, "2", net.PAYLOAD, "x"])
         self.assertEqual(argv[:separator], list(boundary().args))
+        self.assertEqual(relayed, [argv])
+
+    def test_filesystem_is_relayed_after_the_bootstrap(self):
+        # 9b.4 group 4: filesystem takes a Boundary, so it uses the Relay
+        # variant (D6) and keeps its ro_bind_fixture variant.
+        fs = desc.filesystem
+        with desc.descend(fs, "probe_command", 1) as relayed:
+            argv = fs.probe_command(fs.boundary("/tmp/synthetic/atlas"), "/tmp/e", "/tmp/v")
+        separator = argv.index("--")
+        self.assertEqual(argv[separator + 1:], ["/usr/bin/python3", "-I", "-B", "-c", desc.BOOTSTRAP,
+                                                desc.RELAY, "1", fs.PAYLOAD, "/tmp/e", "/tmp/v"])
+        self.assertEqual(argv[:separator], list(fs.boundary("/tmp/synthetic/atlas").args))
         self.assertEqual(relayed, [argv])
 
     def test_relay_keeps_the_probe_variants(self):

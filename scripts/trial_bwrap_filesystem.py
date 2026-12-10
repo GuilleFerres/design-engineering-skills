@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 # Only disposable, supervisor-created files are targets.
@@ -54,12 +56,19 @@ CHECKS = frozenset(("fixture_read", "fixture_modify", "fixture_create",
                     "evidence_write", "scratch_write"))
 
 
-def probe_command(fixture, external, evidence):
-    # Reuse the fixed runtime mounts, never mount HOME or the host root.
-    base = startup.probe_command()
-    return base[:-3] + ["--ro-bind", str(fixture), "/atlas",
-                        "--", "/usr/bin/python3", "-I", "-B", "-c", PAYLOAD,
-                        str(external), str(evidence)]
+JUSTIFICATION = ("B01.2b I01-I03: live read-only bind of the host fixture; a sealed copy "
+                 "cannot carry its external symlink and would make host_inventory_unchanged trivial")
+
+
+def boundary(fixture):
+    """Base launcher with the host fixture bound read-only at /atlas (9b.4, group 4)."""
+    return experiments.build(fixture=None, variants=(experiments.RoBindFixture(str(fixture)),),
+                             justification=JUSTIFICATION)
+
+
+def probe_command(boundary, external, evidence):
+    # Never mount HOME or the host root: only the base and the fixture.
+    return boundary.python(PAYLOAD, str(external), str(evidence))
 
 
 def inventory(root):
@@ -110,9 +119,11 @@ def filesystem_probe():
             (fixture / "outside").symlink_to(external)
             before = inventory(root)
             try:
-                result = subprocess.run(probe_command(fixture, external, evidence),
-                                        cwd="/", env={"LANG": "C"},
+                bounded = boundary(fixture)
+                argv = probe_command(bounded, external, evidence)
+                result = subprocess.run(argv, cwd="/", env={"LANG": "C"},
                                         stdin=subprocess.DEVNULL, capture_output=True,
+                                        pass_fds=bounded.pass_fds(),
                                         close_fds=True, timeout=10, check=False)
                 if result.returncode or result.stderr:
                     report.update(filesystem="failed", reason="payload_failed")

@@ -61,12 +61,27 @@ EXPECTED = CHILD | {"path_replacement_rejected", "replacement_content_unchanged"
                     "original_content_unchanged", "anchor_closed"}
 
 
-def command(fd):
-    st = os.fstat(fd)
-    return startup.probe_command()[:-3] + [
-        "--cap-drop", "ALL", "--ro-bind", f"/proc/self/fd/{fd}", "/atlas",
-        "--", "/usr/bin/python3", "-I", "-B", "-c", BOOTSTRAP, PAYLOAD,
-        str(st.st_dev), str(st.st_ino)]
+JUSTIFICATION = ("B01.4a.2: bind of the anchored host directory (/proc/self/fd/N); a sealed "
+                 "tmpfs copy cannot keep the host dev/ino identity original_identity measures")
+
+
+def _experiments():
+    # Imported at call time: the launcher imports this module for BOOTSTRAP,
+    # so a module-level import would be circular.
+    import trial_bwrap_experiments
+    return trial_bwrap_experiments
+
+
+def boundary(fd):
+    """Base launcher with the anchored descriptor bound at /atlas (9b.4, group 4)."""
+    experiments = _experiments()
+    return experiments.build(fixture=None, variants=(experiments.AnchoredSource(fd, "/atlas"),),
+                             justification=JUSTIFICATION)
+
+
+def command(boundary):
+    st = os.fstat(boundary.spec.variant(_experiments().AnchoredSource).fd)
+    return boundary.python(PAYLOAD, str(st.st_dev), str(st.st_ino))
 
 
 def decode(result):
@@ -106,9 +121,11 @@ def run(base):
         else:
             checks["path_replacement_rejected"] = False
             return checks
-        result = subprocess.run(command(fd), cwd="/", env={"LANG": "C"},
+        bounded = boundary(fd)
+        argv = command(bounded)
+        result = subprocess.run(argv, cwd="/", env={"LANG": "C"},
                                 stdin=subprocess.DEVNULL, capture_output=True,
-                                pass_fds=(fd,), close_fds=True, timeout=10, check=False)
+                                pass_fds=bounded.pass_fds(), close_fds=True, timeout=10, check=False)
         checks.update(decode(result))
         checks["original_content_unchanged"] = (moved / "fixture.txt").read_bytes() == b"original synthetic"
         checks["replacement_content_unchanged"] = (original / "fixture.txt").read_bytes() == b"replacement synthetic"

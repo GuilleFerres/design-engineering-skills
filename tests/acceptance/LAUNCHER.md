@@ -256,3 +256,31 @@ En invalid_output solo cambia `elapsed_seconds`: los casos cortos tardan unos 8 
 Suite: 495/495, OK. Comprobación del padre: lifecycle 45/45 y suite completa OK.
 
 Pendiente: los informes todavía no publican `launcher_profile` ni `launcher_digest` (diseño 5.6). Se añadirán en 9b.7 para todos los probes a la vez.
+
+**9b.4 (grupo 4)**: filesystem, integration, anchor_mount e immutable.
+
+Los cuatro pasan por Boundary y lanzan el payload con `Boundary.python` (BOOTSTRAP delante) y `pass_fds=boundary.pass_fds()`. Ya no construyen argv de Bubblewrap. Tres son perfiles experimentales por diseño (D1), cada uno con una sola variante y una justificación escrita:
+- **filesystem**: `experimental:ro_bind_fixture`, con `RoBindFixture(fixture)`. `filesystem.boundary(fixture)` construye el Boundary y `probe_command(boundary, external, evidence)` el argv. Se conserva el bind ro del host vivo: la fixture contiene el symlink externo y, con una copia sellada, `host_inventory_unchanged` sería trivial.
+- **integration**: `experimental:mount_plan`, con `MountPlanSource(plan)` e `info_fd`. `integration.boundary(config, plan, fd)` ejecuta `mounts.revalidate(config, plan)` antes de construirlo, y `command(boundary, host_ns, protected)` da el argv. La captura usa `life.launch_factory`, así que el adaptador comprueba que el argv procede de un Boundary con `--info-fd`, y ya no existe el `Launch` crudo. Los digest del plan (`config_sha256`, `inventory_sha256` y `runtime_sha256`) se siguen registrando en `synthetic-observation.json`. Un test fija que una deriva del plan entre la comprobación de `run` y la construcción del Boundary aborta antes de lanzar.
+- **anchor_mount**: `experimental:anchored_source`, con `AnchoredSource(fd, "/atlas")`. `anchor_mount.boundary(fd)` y `command(boundary)`, que toma dev e ino del descriptor de la spec. El texto de `BOOTSTRAP` no cambia. El módulo importa `trial_bwrap_experiments` en el momento de la llamada, porque el lanzador importa este módulo para BOOTSTRAP y un import en el nivel de módulo sería circular.
+- **immutable**: `production`, con `sealed_fixture(..., target="/immutable", executables={runtime/bin/probe})`. El ELF se entrega con `--file`. El control negativo es `experimental:no_userns_restriction`: un test fija que su argv es el de producción sin `--unshare-user` ni `--disable-userns`, y nada más.
+
+descendants no cambia: como `filesystem.probe_command` recibe ahora un Boundary, la reescritura heredada tras `--` ya no la usa ningún probe. Un test nuevo fija que filesystem se relé con `Relay` después de BOOTSTRAP y conserva `ro_bind_fixture`. La función `at_depth` y el docstring de `trial_bwrap_descendants.py` todavía la mencionan como camino de filesystem. Ese archivo quedaba fuera de la superficie de esta subfase y se actualizará en 9b.7.
+
+Comparación diferencial en este equipo, con la salida previa capturada antes de editar. Checks, valores y estado son idénticos, y ninguna otra clave del informe cambia:
+
+| Probe | Checks |
+|---|---|
+| filesystem | 13/13 |
+| integration | 25/25 |
+| anchor_mount | 9/9 |
+| immutable | 6/6 |
+| descendants | 31/31 |
+| evidence | 45/45 |
+
+Cambios de significado:
+- Los cuatro probes se ejecutan ahora bajo el filtro seccomp. filesystem e integration ganan además `--cap-drop ALL` y BOOTSTRAP; anchor_mount e immutable ya los tenían. En integration cambia el orden del argv: `--info-fd` va después de `--chdir /` y de `--seccomp`, en lugar de ir antes de `--clearenv`. Bubblewrap no depende de ese orden, y el PID 1, el PPID y el byte «G» por stdin no cambian, porque BOOTSTRAP hace exec in situ.
+- En immutable, `nested_userns_denied` sigue atribuyéndose a `--disable-userns`: el filtro no deniega `unshare`, y el control sin la restricción sigue creando un userns anidado (test real).
+- En filesystem e integration, el payload arranca ahora con los FD mayores que 2 cerrados y con entorno vacío (BOOTSTRAP). Ninguno de sus checks mide descriptores ni entorno, así que no aparece una causa doble nueva. En anchor_mount, `anchor_fd_absent` ya tenía dos causas antes de migrar (Bubblewrap y BOOTSTRAP), y sigue así.
+
+Suite: 502/502, OK. Excluye `tests/test_claude_trials_signals.py`, un archivo sin versionar de la tarea T8 que apareció durante esta subfase y no pertenece a ella; sus 4 fallos no dependen de este cambio. `skills.py validate` y `acceptance.py` dan OK, y no quedan procesos bwrap residuales.

@@ -9,6 +9,8 @@ import tempfile
 import skills
 import trial_storage as storage
 import trial_bwrap_evidence as evidence
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_lifecycle as life
 import trial_bwrap_mounts as mounts
 import trial_bwrap_probe as startup
@@ -68,15 +70,20 @@ EXPECTED = CHILD_CHECKS | frozenset((
     "source_unchanged", "not_agent_execution"))
 
 
-def command(config, plan, host_ns, protected, fd):
-    # Only internally created fixtures reach this fixed synthetic command.
+JUSTIFICATION = ("B01.3e: the IsolationConfig mount plan replaces the base mounts end to end; "
+                 "a sealed copy would leave plan_revalidated and the plan digests decorative")
+
+
+def boundary(config, plan, fd):
+    """Base launcher whose mounts are the revalidated B01.3b plan (9b.4, group 4)."""
+    # Only internally created fixtures reach this fixed synthetic launch.
     mounts.revalidate(config, plan)
-    args = [startup.BWRAP, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
-            "--cap-drop", "ALL", "--info-fd", str(fd), "--clearenv"]  # no --as-pid-1 (I11)
-    for kind, source, dest in plan.mounts:
-        args.extend(["--" + kind, source, dest] if source is not None else ["--" + kind, dest])
-    return args + ["--chdir", "/", "--", "/usr/bin/python3", "-I", "-B", "-c",
-                   PAYLOAD, host_ns, str(protected)]
+    return experiments.build(fixture=None, info_fd=fd, justification=JUSTIFICATION,
+                             variants=(experiments.MountPlanSource(plan),))  # no --as-pid-1 (I11)
+
+
+def command(boundary, host_ns, protected):
+    return boundary.python(PAYLOAD, host_ns, str(protected))
 
 
 def assess(result, policy):
@@ -134,9 +141,9 @@ def run(base):
             return checks
         host_ns = os.readlink("/proc/self/ns/pid")
         with evidence.streams(trial) as sink:
-            # Own argv until group 4 of B01.4 9b.4: only the info descriptor passes.
             result = life._capture_fixed(
-                lambda fd: life.Launch(command(config, plan, host_ns, secret, fd), (fd,), None),
+                life.launch_factory(lambda fd: boundary(config, plan, fd),
+                                    lambda bounded: command(bounded, host_ns, secret)),
                 policy, sink)
         checks.update(assess(result, policy))
         checks["fixture_unchanged"] = (fixture / "fixture.txt").read_bytes() == b"synthetic atlas"

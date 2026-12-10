@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import sys
@@ -86,9 +87,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(set(checks), integration.EXPECTED)
             self.assertTrue(all(checks.values()))
 
-    def test_capture_launch_unchanged_until_group_4(self):
-        # Integration still builds its own argv (group 4, not migrated yet):
-        # the adapter passes exactly that argv and only the info descriptor.
+    def capture_launch(self, extra=()):
         import os
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             base = Path(directory)
@@ -103,15 +102,39 @@ class IntegrationTests(unittest.TestCase):
                     os.close(r)
                     os.close(w)
                 return streaming(self.result())(sink=sink)
-            with patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)), patch.object(integration.life, "_capture_fixed", side_effect=capture):
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(integration.mounts, "RUNTIME", ((str(runtime), "/usr"),)))
+                stack.enter_context(patch.object(integration.life, "_capture_fixed", side_effect=capture))
+                for context in extra:
+                    stack.enter_context(context)
                 integration.run(base)
-        launch, w = seen[0]
+        return seen
+
+    def test_capture_launch_is_the_mount_plan_variant(self):
+        # 9b.4 group 4: the B01.3b plan replaces the base mounts; seccomp,
+        # --info-fd and the bootstrap come from the launcher.
+        (launch, w), = self.capture_launch()
         self.assertIs(type(launch), integration.life.Launch)
-        self.assertEqual(launch.pass_fds, (w,))
-        self.assertIsNone(launch.profile)
-        self.assertEqual(launch.argv[:launch.argv.index("--")][-1:], ["/"])
-        self.assertIn(str(w), launch.argv)
-        self.assertEqual(launch.argv[-3], integration.PAYLOAD)
+        self.assertEqual(launch.profile, "experimental:mount_plan")
+        args = launch.argv[:launch.argv.index("--")]
+        self.assertEqual(args[args.index("--info-fd")+1], str(w))
+        seccomp_fd = int(args[args.index("--seccomp")+1])
+        self.assertEqual(set(launch.pass_fds), {w, seccomp_fd})
+        self.assertNotIn("--as-pid-1", args)
+        self.assertIn("--disable-userns", args)
+        self.assertEqual(launch.argv[launch.argv.index("-c")+1:launch.argv.index("-c")+3],
+                         [integration.launcher.anchored.BOOTSTRAP, integration.PAYLOAD])
+
+    def test_plan_revalidated_before_the_boundary(self):
+        calls = []
+        def revalidate(config, plan):
+            calls.append(plan)
+            if len(calls) > 1:
+                raise ValueError("synthetic plan drift")
+            return True
+        with self.assertRaises(ValueError):
+            self.capture_launch((patch.object(integration.mounts, "revalidate", side_effect=revalidate),))
+        self.assertEqual(len(calls), 2)
 
     def test_failure_remains_unsealed(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
@@ -135,7 +158,8 @@ class IntegrationTests(unittest.TestCase):
             config = integration.IsolationConfig(str(base/"atlas"), (str(base/"protected"),))
             with patch.object(integration.mounts, "RUNTIME", ((str(base/"runtime"), "/usr"),)):
                 plan = integration.mounts.build_plan(config)
-                args = integration.command(config, plan, "pid:synthetic", base/"protected/secret", 9)
+                args = integration.command(integration.boundary(config, plan, 9),
+                                           "pid:synthetic", base/"protected/secret")
             self.assertIn("--unshare-all", args)
             self.assertNotIn("--as-pid-1", args)
             self.assertIn("--disable-userns", args)

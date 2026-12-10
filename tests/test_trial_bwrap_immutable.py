@@ -63,10 +63,36 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("--unshare-user", args)
                 self.assertIn("--disable-userns", args)
 
+    DIRECTORIES = ["runtime", "runtime/bin"]
+    SEALED = {immutable.RUNTIME: 7, "profile/settings.json": 8}
+
     def test_command_disables_nested_user_namespaces(self):
-        args = immutable.command([], {}, {})
+        args = immutable.command(immutable.boundary(self.DIRECTORIES, self.SEALED), {})
         self.assertIn("--disable-userns", args)
-        self.assertNotIn("--disable-userns", immutable.command([], {}, {}, disable_userns=False))
+        control = immutable.command(immutable.boundary(self.DIRECTORIES, self.SEALED, False), {})
+        self.assertNotIn("--disable-userns", control)
+        self.assertNotIn("--unshare-user", control)
+
+    def test_boundary_is_production_at_the_immutable_target(self):
+        # 9b.4 group 4: the full production base with the /immutable target
+        # and the runtime delivered with --file (execve needs a real file).
+        boundary = immutable.boundary(self.DIRECTORIES, self.SEALED)
+        self.assertEqual(boundary.profile, "production")
+        self.assertEqual(boundary.spec.fixture.target, "/immutable")
+        args = list(boundary.args)
+        self.assertIn("--seccomp", args)
+        self.assertEqual(args[args.index("/immutable/" + immutable.RUNTIME)-2], "--file")
+        self.assertEqual(args[args.index("/immutable/profile/settings.json")-2], "--ro-bind-data")
+        argv = immutable.command(boundary, {})
+        self.assertEqual(argv[argv.index("-c")+1:argv.index("-c")+3],
+                         [immutable.anchored.BOOTSTRAP, immutable.PAYLOAD])
+
+    def test_control_removes_only_the_userns_restriction(self):
+        production = list(immutable.boundary(self.DIRECTORIES, self.SEALED).args)
+        control = immutable.boundary(self.DIRECTORIES, self.SEALED, False)
+        self.assertEqual(control.profile, "experimental:no_userns_restriction")
+        self.assertEqual(list(control.args),
+                         [a for a in production if a not in ("--unshare-user", "--disable-userns")])
 
 
 @unittest.skipUnless(bwrap_ready(), "Bubblewrap startup required")

@@ -46,7 +46,7 @@ class AnchoredMountTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
             self.assertEqual((path/"fixture.txt").stat().st_mode & 0o777, 0o600)
             with probe.anchor.anchor(str(path)) as (fd, _):
-                args = probe.command(fd)
+                args = probe.command(probe.boundary(fd))
                 self.assertIn(f"/proc/self/fd/{fd}", args)
                 self.assertNotIn(str(path), args)
                 self.assertIn("--unshare-all", args)
@@ -56,7 +56,8 @@ class AnchoredMountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             base = Path(directory)
             def capture(args, **kwargs):
-                fd, = kwargs["pass_fds"]
+                fd, seccomp_fd = kwargs["pass_fds"]
+                self.assertEqual(args[args.index("--seccomp")+1], str(seccomp_fd))
                 self.assertEqual(os.fstat(fd).st_ino, (base/"original").stat().st_ino)
                 self.assertNotEqual(os.fstat(fd).st_ino, (base/"atlas").stat().st_ino)
                 self.assertTrue(kwargs["close_fds"])
@@ -65,6 +66,23 @@ class AnchoredMountTests(unittest.TestCase):
                 checks = probe.run(base)
             self.assertEqual(set(checks), probe.EXPECTED)
             self.assertTrue(all(checks.values()))
+
+    def test_boundary_is_the_anchored_source_variant(self):
+        # 9b.4 group 4: bind of the anchored descriptor (host identity),
+        # never the sealed tmpfs copy, with the rest of the base.
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = Path(directory) / "atlas"
+            probe.private_fixture(path, b"synthetic")
+            with probe.anchor.anchor(str(path)) as (fd, _):
+                boundary = probe.boundary(fd)
+                self.assertEqual(boundary.profile, "experimental:anchored_source")
+                self.assertGreaterEqual(len(boundary.justification), 10)
+                args = list(boundary.args)
+                self.assertIn("--seccomp", args)
+                self.assertEqual(args[args.index("--cap-drop")+1], "ALL")
+                self.assertEqual(args[args.index(f"/proc/self/fd/{fd}")-1], "--ro-bind")
+                self.assertEqual(args[args.index(f"/proc/self/fd/{fd}")+1], "/atlas")
+                self.assertNotIn("--ro-bind-data", args)
 
     def test_startup_failure_blocks(self):
         with patch.object(probe.startup, "startup_probe", return_value={"startup":"failed"}), patch.object(probe, "run") as run:
@@ -120,6 +138,6 @@ class AnchoredMountTests(unittest.TestCase):
             path = Path(directory) / "atlas"
             probe.private_fixture(path, b"synthetic")
             with probe.anchor.anchor(str(path)) as (fd, _):
-                args = probe.command(fd)
+                args = probe.command(probe.boundary(fd))
                 self.assertEqual(args[args.index("-c")+1:args.index("-c")+3],
                                  [probe.BOOTSTRAP, probe.PAYLOAD])

@@ -16,6 +16,8 @@ import tempfile
 
 import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_minimal_runtime as minimal
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
@@ -83,16 +85,24 @@ CHILD = frozenset(("modification_denied", "contents_original",
 EXPECTED = CHILD | {"host_change_after_seal_applied", "host_untouched_files_unchanged"}
 
 
-def command(directories, sealed, digests, disable_userns=True):
-    # The shared launcher disables nested user namespaces; the negative
-    # control removes exactly those two flags.
-    base = startup.probe_command()[:-3]
-    if not disable_userns:
-        base = [arg for arg in base if arg not in ("--unshare-user", "--disable-userns")]
-    return (base + ["--cap-drop", "ALL"]
-            + sealed_copy.mount_args(directories, sealed, TARGET, frozenset((RUNTIME,)))
-            + ["--", "/usr/bin/python3", "-I", "-B", "-c", anchored.BOOTSTRAP,
-               PAYLOAD, json.dumps(digests, sort_keys=True)])
+JUSTIFICATION = ("I13 negative control: without --unshare-user/--disable-userns the "
+                 "workload must be able to create a nested user namespace")
+
+
+def boundary(directories, sealed, disable_userns=True):
+    """Production base with the sealed copy at /immutable and the runtime as --file.
+
+    The negative control removes exactly the nested user namespace restriction.
+    """
+    fixture = launcher.sealed_fixture(directories, sealed, TARGET, frozenset((RUNTIME,)))
+    if disable_userns:
+        return launcher.production(fixture=fixture)
+    return experiments.build(fixture=fixture, variants=(experiments.NoUsernsRestriction(),),
+                             justification=JUSTIFICATION)
+
+
+def command(boundary, digests):
+    return boundary.python(PAYLOAD, json.dumps(digests, sort_keys=True))
 
 
 def decode(result):
@@ -137,9 +147,10 @@ def run(base, disable_userns=True):
             (root / RUNTIME).write_bytes(b"#!/bin/sh\necho TAMPERED\n")
             checks["host_change_after_seal_applied"] = all(
                 (root / rel).read_bytes() != FILES[rel] for rel in MUTATED)
-            result = subprocess.run(command(directories, sealed, digests, disable_userns),
-                                    cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                                    capture_output=True, pass_fds=tuple(sealed.values()),
+            bounded = boundary(directories, sealed, disable_userns)
+            argv = command(bounded, digests)
+            result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
+                                    capture_output=True, pass_fds=bounded.pass_fds(),
                                     close_fds=True, timeout=20, check=False)
             checks.update(decode(result))
     checks["host_untouched_files_unchanged"] = all(

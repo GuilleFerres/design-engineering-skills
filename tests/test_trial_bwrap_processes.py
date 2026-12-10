@@ -91,3 +91,37 @@ class ProcessProbeTests(unittest.TestCase):
         with patch.object(proc.subprocess, "run", return_value=self.result()) as run:
             proc.process_probe()
         self.assertFalse(Path(run.call_args.args[0][-4]).exists())
+
+
+@unittest.skipUnless(sys.platform == "linux" and proc.startup.startup_probe()["startup"] == "observed_success",
+                     "Bubblewrap startup required")
+class AttributionControlTests(unittest.TestCase):
+    """9b.5: which mechanism explains private_fd_absent and secret_environment_absent."""
+    LEVELS = ("parent", "child", "grandchild")
+
+    def checks(self, **kwargs):
+        return proc.process_probe(**kwargs)["checks"]
+
+    def test_leaked_fd_is_seen_without_the_bootstrap(self):
+        # The detector works: a really leaked descriptor is visible to the
+        # parent when nothing closes it; Bubblewrap alone does not close it.
+        # Finding (9b.5): child and grandchild do not see it because the
+        # payload starts them with subprocess.run's default close_fds=True,
+        # so at those levels the check measures the payload, not the sandbox.
+        checks = self.checks(leak_private_fd=True, bootstrap=False)
+        self.assertFalse(checks["parent_private_fd_absent"])
+        self.assertTrue(checks["child_private_fd_absent"])
+        self.assertTrue(checks["grandchild_private_fd_absent"])
+
+    def test_bootstrap_closes_a_leaked_fd(self):
+        checks = self.checks(leak_private_fd=True, bootstrap=True)
+        for level in self.LEVELS:
+            self.assertTrue(checks[level + "_private_fd_absent"], level)
+
+    def test_clearenv_alone_removes_the_secret(self):
+        # Without the bootstrap's empty exec environment, --clearenv still
+        # removes the variable: the check is attributable to Bubblewrap.
+        checks = self.checks(bootstrap=False)
+        for level in self.LEVELS:
+            self.assertTrue(checks[level + "_secret_environment_absent"], level)
+            self.assertTrue(checks[level + "_private_fd_absent"], level)  # close_fds on the host

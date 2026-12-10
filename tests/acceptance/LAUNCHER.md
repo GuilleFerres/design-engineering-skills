@@ -284,3 +284,12 @@ Cambios de significado:
 - En filesystem e integration, el payload arranca ahora con los FD mayores que 2 cerrados y con entorno vacío (BOOTSTRAP). Ninguno de sus checks mide descriptores ni entorno, así que no aparece una causa doble nueva. En anchor_mount, `anchor_fd_absent` ya tenía dos causas antes de migrar (Bubblewrap y BOOTSTRAP), y sigue así.
 
 Suite: 502/502, OK. Excluye `tests/test_claude_trials_signals.py`, un archivo sin versionar de la tarea T8 que apareció durante esta subfase y no pertenece a ella; sus 4 fallos no dependen de este cambio. `skills.py validate` y `acceptance.py` dan OK, y no quedan procesos bwrap residuales.
+
+**9b.5 (processes)**: atribución de `private_fd_absent` y `secret_environment_absent`. Se añadieron controles experimentales (`LeakedFds` del FD privado y `NoBootstrap`, con justificación) y tests reales:
+- Con el FD privado filtrado a propósito y sin bootstrap, el padre lo ve. El detector funciona y Bubblewrap no cierra el descriptor por sí solo.
+- Con el FD privado filtrado y con bootstrap, ningún nivel lo ve. Es BOOTSTRAP quien lo cierra.
+- Sin bootstrap y sin filtrar nada, el secreto sigue ausente en los tres niveles. `--clearenv` basta para ese check.
+
+Hallazgo: en hijo y nieto, `private_fd_absent` sigue siendo verdadero aunque el padre vea el descriptor filtrado. El payload los lanza con el `close_fds=True` por defecto de `subprocess.run`. En esos dos niveles, el check mide el payload y no el aislamiento. El informe no cambia (25/25); el alcance se documenta aquí.
+
+**9b.6 (estático)**: `SingleLauncherTests` falla si un script fuera del lanzador escribe opciones de Bubblewrap. Las excepciones permitidas son startup (D3) y `sealed_copy.mount_args`, que solo consume el lanzador. Se comprobó que detecta un script infractor de prueba.

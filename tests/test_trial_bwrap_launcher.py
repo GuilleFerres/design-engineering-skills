@@ -333,5 +333,22 @@ class SeparationTests(unittest.TestCase):
             "BackendOverride", "WritableMarker", "LeakedFds", "Relay"})
 
 
+class SingleLauncherTests(unittest.TestCase):
+    """9b.6: no script outside the launcher spells Bubblewrap options."""
+    ALLOWED = {"trial_bwrap_launcher.py",   # the single launcher
+               "trial_bwrap_probe.py",      # startup check, outside the contract (D3)
+               "trial_bwrap_sealed_copy.py"}  # mount_args, consumed only by the launcher
+
+    def test_only_the_launcher_builds_bubblewrap_options(self):
+        import re
+        option = re.compile(r'"--(unshare-[a-z]+|disable-userns|die-with-parent|new-session|ro-bind|bind|dev-bind|'
+                            r'tmpfs|seccomp|share-net|cap-drop|info-fd|as-pid-1|clearenv|file|ro-bind-data|'
+                            r'remount-ro|proc|dev|dir|perms|chdir)"')
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        offenders = sorted(p.name for p in scripts.glob("*.py")
+                           if p.name not in self.ALLOWED and option.search(p.read_text(encoding="utf-8")))
+        self.assertEqual(offenders, [])
+
+
 if __name__ == "__main__":
     unittest.main()

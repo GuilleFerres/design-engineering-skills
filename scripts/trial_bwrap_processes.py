@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+import trial_bwrap_experiments as experiments
 import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
@@ -85,7 +86,19 @@ def decode_checks(stdout):
     return result
 
 
-def process_probe():
+def control_boundary(fixture, leaked_fd, bootstrap):
+    """Negative controls only (9b.5): separate the causes of two checks."""
+    variants = []
+    if leaked_fd is not None:
+        variants.append(experiments.LeakedFds((leaked_fd,)))
+    if not bootstrap:
+        variants.append(experiments.NoBootstrap())
+    return experiments.build(fixture=fixture, variants=tuple(variants),
+                             justification="attribution of private_fd_absent and secret_environment_absent")
+
+
+def process_probe(leak_private_fd=False, bootstrap=True):
+    """Arguments other than the defaults are attribution controls for tests."""
     report = {"schema_version": 1, "processes": "not_verified",
               "reason": "startup_required", "checks": {},
               "boundary_verified": False, "execution_allowed": False}
@@ -109,7 +122,11 @@ def process_probe():
                         str(info.st_dev), str(info.st_ino)]
                 with launcher.synthetic_fixture(Path(directory) / "atlas",
                                                 {"fixture.txt": b"process fixture"}) as fixture:
-                    boundary = launcher.production(fixture=fixture)
+                    if leak_private_fd or not bootstrap:
+                        boundary = control_boundary(
+                            fixture, handle.fileno() if leak_private_fd else None, bootstrap)
+                    else:
+                        boundary = launcher.production(fixture=fixture)
                     result = subprocess.run(
                         probe_command(boundary, args), cwd="/",
                         env={"LANG": "C", "DES_SYNTHETIC_SECRET": "synthetic"},

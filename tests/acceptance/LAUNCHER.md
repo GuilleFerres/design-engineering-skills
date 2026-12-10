@@ -319,3 +319,16 @@ Ninguna doble causa del riesgo 2 queda sin atribuir:
 - **filesystem, integration y network:** no miden descriptores ni entorno.
 
 Límite: en hijo y nieto de processes, `private_fd_absent` mide el `close_fds` del payload, no el aislamiento (documentado en cac9965).
+
+**9b.6 (network)**: el payload publica el errno simbólico de cada intento en `observations.errno`, con `None` si la operación tuvo éxito. El inventario de checks no cambia. Un control de test sin seccomp y sin bootstrap (`no_bootstrap+no_seccomp`), equivalente al lanzamiento anterior a 9b salvo por la fixture sellada, da los mismos checks y errno que producción.
+
+Errno observados en este equipo:
+
+| Intento | Errno |
+|---|---|
+| TCP sobre IPv4 e IPv6 | `ECONNREFUSED` |
+| Socket Unix abstracto | `ECONNREFUSED` |
+| Socket Unix por ruta | `ENOENT` |
+| UDP sobre IPv4 e IPv6 | el envío tiene éxito, pero el receptor del host no registra actividad |
+
+Esto cierra el pendiente de la comparación de 9b.3.

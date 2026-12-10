@@ -19,7 +19,9 @@ class NetworkProbeTests(unittest.TestCase):
 
     def result(self, checks=None):
         data = dict.fromkeys(net.CHILD_CHECKS, True) if checks is None else checks
-        return subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
+        observed = dict.fromkeys(net.ERRNO_CHECKS, "ECONNREFUSED")
+        payload = {"checks": data, "errno": observed}
+        return subprocess.CompletedProcess([], 0, json.dumps(payload).encode(), b"")
 
     def test_startup_failure_blocks(self):
         with patch.object(net.startup, "startup_probe", return_value={"startup": "failed"}), patch.object(net.subprocess, "run") as run:
@@ -43,9 +45,19 @@ class NetworkProbeTests(unittest.TestCase):
         for data in ({}, dict.fromkeys(net.CHILD_CHECKS, 1),
                      dict.fromkeys(net.CHILD_CHECKS | {"extra"}, True)):
             with self.subTest(data=data), self.assertRaises(ValueError):
-                net.decode_checks(json.dumps(data))
-        self.assertEqual(net.decode_checks(self.result().stdout),
-                         dict.fromkeys(net.CHILD_CHECKS, True))
+                net.decode_checks(data)
+        checks, observed = net.decode(self.result().stdout)
+        self.assertEqual(checks, dict.fromkeys(net.CHILD_CHECKS, True))
+        self.assertEqual(set(observed), net.ERRNO_CHECKS)
+
+    def test_decode_requires_exact_errno_inventory(self):
+        good = dict.fromkeys(net.ERRNO_CHECKS, "ECONNREFUSED")
+        checks = dict.fromkeys(net.CHILD_CHECKS, True)
+        for observed in ({}, dict(good, extra=None), dict(good, tcp_ipv4_blocked=111)):
+            with self.subTest(observed=observed), self.assertRaises(ValueError):
+                net.decode(json.dumps({"checks": checks, "errno": observed}))
+        with self.assertRaises(ValueError):
+            net.decode(json.dumps(checks))  # legacy flat format
 
     def test_ipv4_positive_controls(self):
         with ExitStack() as stack:
@@ -105,3 +117,21 @@ class NetworkProbeTests(unittest.TestCase):
             report = net.network_probe()
         self.assertEqual(report["network"], "not_verified")
         run.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == "linux" and net.startup.startup_probe()["startup"] == "observed_success",
+                     "Bubblewrap startup required")
+class ErrnoEquivalenceTests(unittest.TestCase):
+    """9b.6: seccomp and the bootstrap do not change why each attempt fails."""
+
+    def test_same_errno_as_the_pre_launcher_control(self):
+        production = net.network_probe()
+        control = net.network_probe(net.control_boundary)
+        self.assertEqual(production["network"], "observed_success", production)
+        self.assertEqual(control["network"], "observed_success", control)
+        self.assertEqual(production["checks"], control["checks"])
+        self.assertEqual(production["observations"], control["observations"])
+
+    def test_control_profile(self):
+        boundary = net.control_boundary(net.launcher.sealed_fixture([], {"f": 5}))
+        self.assertEqual(boundary.profile, "experimental:no_bootstrap+no_seccomp")

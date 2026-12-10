@@ -1,7 +1,9 @@
 """9b.1: launcher contract and policy (LAUNCHER.md section 9)."""
 import ast
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -135,6 +137,8 @@ class ExperimentalContractTests(unittest.TestCase):
     def test_minimal_root_incompatibilities(self):
         minimal = V.MinimalRoot(11)
         self.assertEqual(experimental((minimal, V.NoSeccomp()), fixture=None).spec.fixture, None)
+        # Root inventory negative control (active_runtime): only adds a mount point.
+        self.assertEqual(experimental((minimal, V.ExtraTmpfs("/extra")), fixture=None).spec.fixture, None)
         for other in (V.NoBootstrap(), V.Relay(1), V.HostBinds((V.HostBind("/srv", "/srv", "ro"),)),
                       V.WritableMarker("/tmp/des-marker"), V.ShareNet()):
             with self.subTest(other=other), self.assertRaises(ValueError):
@@ -235,6 +239,8 @@ class DerivationTests(unittest.TestCase):
             boundary.python("print(1)")
         with self.assertRaises(ValueError):
             production().runtime("/runtime/bin/probe")
+        control = experimental((V.MinimalRoot(11), V.ExtraTmpfs("/extra")), fixture=None)
+        self.assertEqual(control.args, boundary.args + ("--tmpfs", "/extra"))
 
     def test_python_payload_goes_through_the_bootstrap(self):
         argv = production().python("print(1)", "a")
@@ -244,8 +250,16 @@ class DerivationTests(unittest.TestCase):
         self.assertNotIn(launcher.anchored.BOOTSTRAP, control)
         with self.assertRaises(ValueError):
             production().python("print(1)", 3)
-        with self.assertRaises(ValueError):
-            experimental((V.Relay(1),)).python("print(1)")
+
+    def test_relay_runs_after_the_bootstrap(self):
+        # D6: intermediate relays start with descriptors above 2 closed.
+        python = ["--", "/usr/bin/python3", "-I", "-B", "-c"]
+        relayed = experimental((V.Relay(2),)).python("print(1)", "a")
+        tail = python + [launcher.anchored.BOOTSTRAP, launcher.RELAY, "2", "print(1)", "a"]
+        self.assertEqual(relayed[-len(tail):], tail)
+        self.assertEqual(relayed[:-len(tail)], list(production().args))
+        bare = experimental((V.Relay(1), V.NoBootstrap())).python("print(1)")
+        self.assertEqual(bare[-len(python)-3:], python + [launcher.RELAY, "1", "print(1)"])
 
     def test_pass_fds(self):
         fds = production(info_fd=9).pass_fds()
@@ -266,6 +280,26 @@ class DerivationTests(unittest.TestCase):
         finally:
             launcher.seccomp.program = original
         self.assertNotEqual(changed, production().digest())
+
+
+@unittest.skipUnless(launcher.seccomp.supported()
+                     and launcher.startup.startup_probe()["startup"] == "observed_success",
+                     "Bubblewrap startup and x86_64 seccomp required")
+class ProductionStartTests(unittest.TestCase):
+    """D3: startup stays outside the contract; this checks a production launch starts."""
+
+    def test_production_boundary_starts_a_trivial_payload(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, \
+                launcher.synthetic_fixture(Path(directory) / "atlas", {"f.txt": b"start"}) as sealed:
+            boundary = launcher.production(fixture=sealed)
+            code = "import os; print(open('/atlas/f.txt').read(), sorted(os.listdir('/proc/self/fd')))"
+            result = subprocess.run(boundary.python(code), cwd="/", env={"LANG": "C"},
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    pass_fds=boundary.pass_fds(), close_fds=True, timeout=10, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        # The bootstrap left only the standard descriptors (plus listdir's own).
+        self.assertEqual(result.stdout, b"start ['0', '1', '2', '3']\n")
+        self.assertEqual(boundary.profile, "production")
 
 
 class SeparationTests(unittest.TestCase):

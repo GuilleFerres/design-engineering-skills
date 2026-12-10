@@ -239,8 +239,9 @@ def probe():
                 verify(fd)
                 anchor.revalidate(str(root),fd,baseline)
                 report["checks"]["manifest_valid"]=True
-                result=subprocess.run(minimal.command(fd),cwd="/",env={"LANG":"C","DES_SYNTHETIC_ENV":"sentinel"},
-                                      stdin=subprocess.DEVNULL,capture_output=True,pass_fds=(fd,),
+                launch=minimal.boundary(fd)
+                result=subprocess.run(minimal.command(launch),cwd="/",env={"LANG":"C","DES_SYNTHETIC_ENV":"sentinel"},
+                                      stdin=subprocess.DEVNULL,capture_output=True,pass_fds=launch.pass_fds(),
                                       close_fds=True,timeout=10,check=False)
                 report["checks"]["active_checks_passed"]=result.stdout==EXPECTED and result.returncode==0
                 report["checks"]["stderr_empty"]=not result.stderr

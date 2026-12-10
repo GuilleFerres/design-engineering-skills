@@ -34,6 +34,21 @@ RUNTIME = "/runtime"
 MIN_FD = 3
 MAX_RELAY_DEPTH = 2
 MIN_JUSTIFICATION = 10
+# I07 relay (Relay variant): at depth 0 it execs the payload; otherwise it
+# starts another relay one level down with every descriptor it holds and
+# forwards the exit status. It reads its own code from /proc/self/cmdline,
+# where it is argv[4] after the bootstrap's exec ("python3 -I -B -c RELAY").
+RELAY = r'''
+import os, subprocess, sys
+depth, code, args = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+if depth == 0:
+    os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", "-B", "-c", code, *args])
+relay = open("/proc/self/cmdline", "rb").read().split(b"\0")[4].decode()
+# close_fds=False: the descendant inherits everything this process holds.
+result = subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", relay, str(depth - 1), code, *args],
+                        close_fds=False)
+sys.exit(result.returncode)
+'''
 
 
 def _fd(value):
@@ -318,8 +333,10 @@ class Relay:
 VARIANTS = (ShareNet, NoSeccomp, NoBootstrap, NoUsernsRestriction, AsPid1, HostBinds,
             ExtraTmpfs, SealedFileOverride, RoBindFixture, AnchoredSource, MountPlanSource,
             MinimalRoot, BackendOverride, WritableMarker, LeakedFds, Relay)
-# MinimalRoot executes a static binary directly: nothing else may change.
-MINIMAL_ROOT_ALLOWED = (MinimalRoot, NoSeccomp)
+# MinimalRoot executes a static binary directly: nothing else may change,
+# except the filter attribution control and one extra mount point, which the
+# root inventory negative control of active_runtime needs (9b.4).
+MINIMAL_ROOT_ALLOWED = (MinimalRoot, NoSeccomp, ExtraTmpfs)
 
 
 # --- Spec and Boundary -----------------------------------------------------
@@ -420,14 +437,19 @@ class Boundary:
         return fds + ((seccomp.rewind(),) if self.seccomp_applied else ())
 
     def python(self, code, *args):
-        """Full argv running Python code, behind the closing bootstrap."""
+        """Full argv running Python code, behind the closing bootstrap.
+
+        With Relay(depth), the relay runs after the bootstrap (D6), so every
+        intermediate process also starts with descriptors above 2 closed.
+        """
         if self.spec.variant(MinimalRoot) is not None:
             raise ValueError("Minimal root has no Python runtime")
-        if self.spec.variant(Relay) is not None:
-            raise ValueError("Relay launches are not available yet")
         if any(type(arg) is not str for arg in (code, *args)):
             raise ValueError("Payload arguments must be strings")
         start = [] if self.spec.variant(NoBootstrap) is not None else [anchored.BOOTSTRAP]
+        relay = self.spec.variant(Relay)
+        if relay is not None:
+            start += [RELAY, str(relay.depth)]
         return list(self.args) + ["--", PYTHON, "-I", "-B", "-c", *start, code, *args]
 
     def runtime(self, path):

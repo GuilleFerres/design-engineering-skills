@@ -41,12 +41,37 @@ class MinimalRuntimeTests(unittest.TestCase):
 
     def test_no_broad_mounts(self):
         with runtime.anchor.anchor(str(self.root)) as (fd, _):
-            args = runtime.command(fd)
+            args = runtime.command(runtime.boundary(fd))
             self.assertEqual(args.count("--ro-bind"), 1)
-            for path in ("/usr", "/lib", "/lib64", "/proc", "/dev"):
+            for path in ("/usr", "/lib", "/lib64", "/proc", "/dev", "--proc", "--dev", "--tmpfs"):
                 self.assertNotIn(path, args)
             self.assertIn(f"/proc/self/fd/{fd}", args)
             self.assertEqual(args[-1], "/runtime/bin/probe")
+
+    @unittest.skipUnless(runtime.launcher.seccomp.supported(), "x86_64 seccomp required")
+    def test_launch_uses_the_minimal_root_profile_with_seccomp(self):
+        with runtime.anchor.anchor(str(self.root)) as (fd, _):
+            boundary = runtime.boundary(fd)
+            self.assertEqual(boundary.profile, "experimental:minimal_root")
+            self.assertTrue(boundary.justification)
+            self.assertEqual(boundary.spec.variants, (runtime.launcher.MinimalRoot(fd),))
+            argv = runtime.command(boundary)
+            self.assertEqual(argv[argv.index("--seccomp") + 1], str(runtime.launcher.seccomp.filter_fd()))
+            self.assertEqual(argv[-2:], ["--", "/runtime/bin/probe"])
+            self.assertEqual(boundary.pass_fds(), (fd, runtime.launcher.seccomp.filter_fd()))
+
+    @unittest.skipUnless(runtime.launcher.seccomp.supported(), "x86_64 seccomp required")
+    def test_probe_launches_through_the_boundary(self):
+        seen = {}
+        def fake_run(argv, **kwargs):
+            seen.update(argv=argv, pass_fds=kwargs["pass_fds"])
+            return subprocess.CompletedProcess(argv, 0, runtime.EXPECTED_OUTPUT, b"")
+        with patch.object(runtime.os, "geteuid", return_value=1000), \
+                patch.object(runtime.subprocess, "run", side_effect=fake_run):
+            report = runtime.probe()
+        self.assertEqual(report["minimal_runtime"], "observed_success", report)
+        self.assertIn("--seccomp", seen["argv"])
+        self.assertIn(runtime.launcher.seccomp.filter_fd(), seen["pass_fds"])
 
     def test_tamper_rejected(self):
         path = self.root/"bin/probe"

@@ -9,30 +9,34 @@ status. Each probe must reach observed_success with exactly the same checks
 and values at depths 1 and 2 as in the initial process. A witness payload
 proves the requested depth is the real one. The process probe already runs
 its checks at three levels. Synthetic only.
+
+Builders that take a launcher Boundary are relayed through the launcher's
+Relay variant, so the relay runs after the descriptor-closing bootstrap and
+every intermediate process starts with descriptors above 2 closed (9b.4,
+decision D6). Before 9b.4 the relay ran before the bootstrap and the
+intermediates inherited every descriptor Bubblewrap passed. Builders still
+returning raw argv without the bootstrap (filesystem, not migrated yet) keep
+the legacy rewrite after "--".
 """
 from contextlib import contextmanager
 import json
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
+import trial_bwrap_experiments as experiments
 import trial_bwrap_filesystem as filesystem
 import trial_bwrap_host_decoys as host_decoys
 import trial_bwrap_network as network
 import trial_bwrap_network_external as network_external
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 
 PYTHON = ["/usr/bin/python3", "-I", "-B", "-c"]
-RELAY = r'''
-import os, subprocess, sys
-depth, code, args = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
-if depth == 0:
-    os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", "-B", "-c", code, *args])
-relay = open("/proc/self/cmdline", "rb").read().split(b"\0")[4].decode()
-# close_fds=False: the descendant inherits everything this process holds.
-result = subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", relay, str(depth - 1), code, *args],
-                        close_fds=False)
-sys.exit(result.returncode)
-'''
+RELAY = launcher.RELAY
+BOOTSTRAP = launcher.anchored.BOOTSTRAP
+JUSTIFICATION = "I07: the probe payload is relayed through descendants after the bootstrap"
 WITNESS = r'''
 import os
 hops, pid = 0, os.getppid()
@@ -69,38 +73,60 @@ def expected_checks():
 
 
 def at_depth(argv, depth):
-    """Route the fixed python payload after "--" through the relay."""
+    """Legacy: route a python payload without the bootstrap through the relay.
+
+    A payload behind the bootstrap is refused: inserting the relay before it
+    would let intermediates inherit every descriptor (D6). Use relayed_boundary().
+    """
     if depth == 0:
         return list(argv)
     if "--" not in argv:
         raise ValueError("No payload separator")
     index = argv.index("--") + 1
-    if argv[index:index + 4] != PYTHON or len(argv) < index + 5:
+    if argv[index:index + 4] != PYTHON or len(argv) < index + 5 or argv[index + 4] == BOOTSTRAP:
         raise ValueError("Unexpected payload shape")
     return argv[:index + 4] + [RELAY, str(depth)] + argv[index + 4:]
+
+
+def relayed_boundary(boundary, depth):
+    """The same spec plus the launcher's Relay variant (depth 0: unchanged)."""
+    if depth == 0:
+        return boundary
+    spec = boundary.spec
+    return experiments.build(fixture=spec.fixture, info_fd=spec.info_fd,
+                             variants=spec.variants + (experiments.Relay(depth),),
+                             justification=JUSTIFICATION)
 
 
 @contextmanager
 def descend(module, builder, depth):
     """Yields the list of launches that went through the relay."""
     original = getattr(module, builder)
-    relayed = []
+    launches = []
 
     def wrapped(*args, **kwargs):
-        argv = at_depth(original(*args, **kwargs), depth)
-        relayed.append(argv)
+        if args and type(args[0]) is launcher.Boundary:
+            argv = original(relayed_boundary(args[0], depth), *args[1:], **kwargs)
+        else:
+            argv = at_depth(original(*args, **kwargs), depth)
+        if RELAY not in argv:
+            raise ValueError("Builder ignored the relay")
+        launches.append(argv)
         return argv
     setattr(module, builder, wrapped)
     try:
-        yield relayed
+        yield launches
     finally:
         setattr(module, builder, original)
 
 
 def witness(depth):
-    argv = at_depth(startup.probe_command()[:-3] + ["--", *PYTHON, WITNESS], depth)
-    result = subprocess.run(argv, cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-                            capture_output=True, close_fds=True, timeout=10, check=False)
+    with tempfile.TemporaryDirectory(prefix="des-descendants-", dir="/tmp") as directory, \
+            launcher.synthetic_fixture(Path(directory) / "atlas", {"fixture.txt": b"witness"}) as sealed:
+        boundary = relayed_boundary(launcher.production(fixture=sealed), depth)
+        result = subprocess.run(boundary.python(WITNESS), cwd="/", env={"LANG": "C"},
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                pass_fds=boundary.pass_fds(), close_fds=True, timeout=10, check=False)
     if result.returncode or result.stderr:
         raise ValueError("Witness failed")
     return int(result.stdout)

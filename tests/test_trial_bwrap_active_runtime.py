@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import trial_bwrap_active_runtime as active
+import trial_bwrap_experiments as experiments
 
 
 class ActiveRuntimeTests(unittest.TestCase):
@@ -110,13 +111,13 @@ class RootInventoryTests(unittest.TestCase):
         active.prepare(self.root)
 
     def run_with(self, extra):
+        # Negative controls are typed experimental variants, never raw argv.
         with active.anchor.anchor(str(self.root)) as (fd,_):
-            command=active.minimal.command(fd)
-            split=command.index("--clearenv")
-            command=command[:split]+extra+command[split:]
-            return subprocess.run(command,cwd="/",env={"LANG":"C"},stdin=subprocess.DEVNULL,
-                                  capture_output=True,pass_fds=(fd,),close_fds=True,
-                                  timeout=10,check=False)
+            boundary=experiments.build(fixture=None,variants=(experiments.MinimalRoot(fd),*extra),
+                                       justification="root inventory negative control (active_runtime)")
+            return subprocess.run(active.minimal.command(boundary),cwd="/",env={"LANG":"C"},
+                                  stdin=subprocess.DEVNULL,capture_output=True,
+                                  pass_fds=boundary.pass_fds(),close_fds=True,timeout=10,check=False)
 
     def test_closed_inventory_documented(self):
         self.assertEqual(active.ROOT_ENTRIES,(".","..","runtime"))
@@ -127,13 +128,26 @@ class RootInventoryTests(unittest.TestCase):
         self.assertEqual((result.returncode,result.stdout,result.stderr),(0,active.EXPECTED,b""))
 
     def test_additional_root_entry_rejected(self):
+        # Formerly "--dir /name"; the closed set expresses the extra entry
+        # as a tmpfs mount point, which getdents reports the same way.
         for name in ("extra","runtimex",".x","r"):
             with self.subTest(name=name):
-                result=self.run_with(["--dir","/"+name])
+                result=self.run_with([experiments.ExtraTmpfs("/"+name)])
                 self.assertEqual(active.FAILURES.get(result.returncode),"root_inventory")
                 self.assertEqual(result.stdout,b"")
 
+    def test_launch_is_filtered_by_seccomp(self):
+        seen={}
+        def fake_run(argv,**kwargs):
+            seen.update(argv=argv,pass_fds=kwargs["pass_fds"])
+            return subprocess.CompletedProcess(argv,0,active.EXPECTED,b"")
+        with patch.object(active.subprocess,"run",side_effect=fake_run):
+            report=active.probe()
+        self.assertEqual(report["active_runtime"],"observed_success",report)
+        self.assertIn("--seccomp",seen["argv"])
+        self.assertIn(active.minimal.launcher.seccomp.filter_fd(),seen["pass_fds"])
+
     def test_additional_mount_rejected(self):
-        result=self.run_with(["--tmpfs","/tmp"])
+        result=self.run_with([experiments.ExtraTmpfs("/tmp")])
         self.assertEqual(active.FAILURES.get(result.returncode),"root_inventory")
         self.assertEqual(result.stdout,b"")

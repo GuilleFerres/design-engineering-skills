@@ -10,6 +10,8 @@ import sys
 import tempfile
 
 import trial_bwrap_anchor as anchor
+import trial_bwrap_experiments as experiments
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 from trial_bwrap_runtime import manifest
 
@@ -51,10 +53,19 @@ def verify(fd):
         raise ValueError("Executable runtime integrity mismatch")
 
 
-def command(fd):
-    return [startup.BWRAP, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
-            "--cap-drop", "ALL", "--ro-bind", f"/proc/self/fd/{fd}", "/runtime",
-            "--clearenv", "--chdir", "/", "--", "/runtime/bin/probe"]
+BINARY = "/runtime/bin/probe"
+JUSTIFICATION = ("B01.4b.2-b.4: the static runtime must run without /usr, /lib, /proc "
+                 "or /dev; the production base would mount them and hide their absence")
+
+
+def boundary(fd):
+    """Minimal root profile (LAUNCHER.md group 5): only /runtime, plus seccomp."""
+    return experiments.build(fixture=None, variants=(experiments.MinimalRoot(fd),),
+                             justification=JUSTIFICATION)
+
+
+def command(boundary):
+    return boundary.runtime(BINARY)
 
 
 def probe():
@@ -74,9 +85,10 @@ def probe():
                 verify(fd)
                 anchor.revalidate(str(root), fd, baseline)
                 report["checks"]["manifest_valid"] = True
-                result = subprocess.run(command(fd), cwd="/", env={"LANG":"C"},
+                launch = boundary(fd)
+                result = subprocess.run(command(launch), cwd="/", env={"LANG":"C"},
                                         stdin=subprocess.DEVNULL, capture_output=True,
-                                        pass_fds=(fd,), close_fds=True, timeout=10, check=False)
+                                        pass_fds=launch.pass_fds(), close_fds=True, timeout=10, check=False)
                 report["checks"]["fixed_output"] = result.stdout == EXPECTED_OUTPUT
                 report["checks"]["exit_success"] = result.returncode == 0
                 report["checks"]["stderr_empty"] = not result.stderr

@@ -58,7 +58,7 @@ class ReportTests(unittest.TestCase):
     def test_shared_launchers_disable_nested_user_namespaces(self):
         import trial_bwrap_minimal_runtime as minimal
         for name, args in (("probe", immutable.startup.probe_command()),
-                           ("minimal", minimal.command(3))):
+                           ("minimal", minimal.boundary(3).args)):
             with self.subTest(launcher=name):
                 self.assertIn("--unshare-user", args)
                 self.assertIn("--disable-userns", args)

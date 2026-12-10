@@ -208,3 +208,24 @@ descendants sigue en observed_success con 31/31 sobre los builders migrados. Sui
 Límites de la comparación:
 - Los informes de network solo exponen booleanos, así que no se comparó el errno de cada llamada, como pedía el criterio de 9b.0. Exponerlo requeriría cambiar el payload; queda pendiente para 9b.6.
 - En processes, `secret_environment_absent` y `private_fd_absent` tienen ahora una tercera causa (BOOTSTRAP), además de `--clearenv` y de `close_fds`. Se tratará en 9b.5.
+
+**9b.4 (grupo 5)**: minimal_runtime, active_runtime y descendants.
+
+Cambios:
+- **minimal_runtime y active_runtime**: perfil experimental `minimal_root`, construido con `experiments.build(fixture=None, variants=(MinimalRoot(fd),), justification=...)` y lanzado con `boundary.runtime("/runtime/bin/probe")` y `pass_fds=boundary.pass_fds()`. `minimal.command(fd)` pasa a ser `minimal.boundary(fd)` más `minimal.command(boundary)`. Ahora llevan `--seccomp`, como se aceptó en el grupo 5. Ninguna llamada del ELF está en la denylist de `trial_bwrap_seccomp.py`: close_range (436), fcntl (72), access (21), open (2), getdents64 (217), close (3), write (1), execve (59) y exit (60).
+- **Contrato**: `MinimalRoot` admite también `ExtraTmpfs`, además de `NoSeccomp`. Lo necesita el control negativo de inventario de raíz de active_runtime, que antes inyectaba `--dir /nombre` y `--tmpfs /tmp` como argv crudo antes de `--clearenv`. Ahora ambos casos son `ExtraTmpfs` tipados. Las entradas sobrantes («extra», «runtimex», «.x», «r») pasan a ser puntos de montaje tmpfs en lugar de directorios simples; para getdents64 son la misma entrada de la raíz, y el ELF las sigue rechazando con `root_inventory`. No se añadió ninguna variante nueva: el conjunto cerrado sigue en 16 tipos.
+- **Relay (D6)**: `Boundary.python` implementa `Relay(depth)`. El argv queda `... -c BOOTSTRAP RELAY depth PAYLOAD args`, y `NoBootstrap` + `Relay` conserva el orden antiguo (`-c RELAY depth PAYLOAD`). El código del relé vive ahora en `launcher.RELAY`. descendants intercepta los builders: si el primer argumento es un Boundary, lo sustituye por la misma spec más `Relay(depth)`, construida con `experiments.build`. Si el builder devuelve argv crudo sin BOOTSTRAP (filesystem, todavía sin migrar), aplica la reescritura antigua tras `--`. `at_depth` rechaza un payload con BOOTSTRAP, para que nadie inserte el relé antes. El check `_relayed` sigue registrando solo los lanzamientos que pasan por el builder, y un argv sin el relé hace fallar el probe. El testigo de profundidad usa ahora un Boundary de producción (o con `Relay`) sobre una fixture sintética, en lugar de `probe_command()[:-3]`.
+- **Arranque por Boundary (D3)**: `ProductionStartTests` lanza un payload trivial con `launcher.production` sobre `synthetic_fixture`. Lee la fixture y comprueba que solo quedan los descriptores estándar. El probe startup no cambia.
+
+Comparación diferencial en este equipo, con la salida previa capturada antes de editar. Checks y valores idénticos, y ninguna otra clave del informe cambia:
+
+| Probe | Checks |
+|---|---|
+| minimal_runtime | 5/5 |
+| active_runtime | 4/4, `returncode` 0 |
+| descendants | 31/31 |
+| immutable | 6/6 |
+
+Cambios de significado:
+- minimal_runtime y active_runtime se ejecutan ahora bajo el filtro seccomp. El inventario de raíz sigue siendo exactamente `.`, `..` y `runtime`, sin `/usr`.
+- En descendants, los relés intermedios arrancan con los FD mayores que 2 cerrados (D6). Un test real lo observa con un descriptor filtrado a propósito (`LeakedFds`): el relé situado tras BOOTSTRAP solo tiene 0, 1 y 2, y con el orden antiguo (`NoBootstrap`) hereda el filtrado. Antes de 9b.4, los intermedios heredaban todo lo que Bubblewrap dejara abierto. En los builders migrados el resultado fue idéntico, porque Bubblewrap no deja al hijo los FD de la fixture ni el del filtro. filesystem conserva el orden antiguo hasta que se migre en el grupo 4.

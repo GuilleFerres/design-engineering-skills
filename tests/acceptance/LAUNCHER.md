@@ -115,3 +115,28 @@ Por subfase:
 ## 8. Tarea independiente T8 — SIGTERM en el runner real (I11)
 
 Estado actual (`scripts/claude_trials.py`): ningún manejador de SIGTERM. Sin `max_calls`, `subprocess.run` no usa sesión propia ni mata el grupo; con `max_calls`, `trial_resources.supervise` usa `start_new_session` y `killpg` y captura KeyboardInterrupt. `main` escribe un checkpoint incomplete ante cualquier BaseException, pero un SIGTERM por defecto mata el proceso sin pasar por ahí. El preflight (`--help` y `--version`) se ejecuta fuera de cualquier frontera. Plan: instalar en el punto de entrada del runner un manejador de SIGTERM que siga el camino de KeyboardInterrupt; probarlo con señales reales contra un sustituto sintético del ejecutable de Claude (nunca Claude), en los dos caminos (con y sin `max_calls`): proceso hijo terminado, checkpoint incomplete y código de salida. I11 no se considera cerrado hasta tener esa evidencia y la del código compartido.
+
+## 9. Contrato y política (9b.1)
+
+Decisiones D1-D6 aprobadas por el usuario el 2026-12-10. Implementación del contrato: `scripts/trial_bwrap_launcher.py` (producción) y `scripts/trial_bwrap_experiments.py` (variantes). En 9b.1 solo se valida la especificación: todavía no se deriva ningún argv ni se lanza nada (eso es 9b.2).
+
+**Especificación.** `LaunchSpec(fixture, info_fd=None, variants=())`, congelada y validada al construirse.
+- `fixture` es una `SealedFixture`, creada con `sealed_fixture(directories, {ruta: memfd}, target, executables)`. Las rutas son relativas, sin `.`, `..`, componentes vacíos, NUL, salto de línea ni guion inicial. Los descriptores son enteros mayores o iguales que 3 y únicos. `target` solo admite `/atlas` o `/immutable`. `executables` debe ser un `frozenset` contenido en los archivos sellados.
+- `info_fd` es la única extensión de producción.
+- `variants` es una tupla de valores de un conjunto cerrado de 14 tipos: `ShareNet`, `NoSeccomp`, `NoBootstrap`, `NoUsernsRestriction`, `AsPid1`, `HostBinds` (de `HostBind`), `RoBindFixture`, `AnchoredSource`, `MountPlanSource`, `MinimalRoot`, `BackendOverride`, `WritableMarker`, `LeakedFds` y `Relay`. Cada uno valida sus parámetros: rutas absolutas normalizadas; destinos de bind que no pueden tapar puntos de la base; destinos de anclaje en `/atlas` o `/runtime`; plan de tipo `MountPlan`; profundidad de relé 1 o 2.
+
+**Política (fail-closed, antes de que exista argv).**
+- Se rechazan las variantes desconocidas o duplicadas y las cadenas sueltas.
+- Debe haber exactamente una fuente de fixture: la copia sellada o una variante que la sustituya (`RoBindFixture`, `AnchoredSource`, `MountPlanSource` o `MinimalRoot`).
+- `MinimalRoot` solo admite `NoSeccomp`; cualquier otra variante cambiaría su raíz mínima.
+- Un mismo descriptor no puede usarse dos veces entre fixture, `info_fd`, anclajes y FD filtrados.
+
+**Perfiles.** Sin variantes, el perfil es `production`; con variantes, `experimental:<nombres ordenados>`. Un perfil experimental exige una justificación escrita de al menos 10 caracteres, que queda guardada en el Boundary.
+
+**Separación.**
+- `Boundary` solo se crea con una llave privada del módulo: llamarlo directamente da TypeError o PermissionError, y el objeto es inmutable.
+- `production(fixture=..., info_fd=None)` es la única entrada de producción y no acepta variantes ni argumentos extra.
+- Las variantes solo se alcanzan por `trial_bwrap_experiments.build`. El módulo de producción no lo importa, y `claude_trials.py` no lo importa ni lo nombra, ni contiene `__import__` ni `bwrap` (test estático).
+- `require_production` rechaza todo lo que no sea un Boundary de producción.
+
+Límite: es una separación de interfaz verificada por tests, no una frontera contra código hostil del propio repositorio (riesgo 4).

@@ -332,3 +332,56 @@ Errno observados en este equipo:
 | UDP sobre IPv4 e IPv6 | el envío tiene éxito, pero el receptor del host no registra actividad |
 
 Esto cierra el pendiente de la comparación de 9b.3.
+
+**9b.7 (huella en informes)**: cada informe de probe registra los lanzamientos de Bubblewrap que hizo de verdad. Cierra el pendiente de 9b.3 y el punto 5.6 del diseño.
+
+Qué cambia:
+- `launcher.recording()` abre un contexto y devuelve una lista de pares `{"profile", "digest"}`. Los pares idénticos aparecen una vez, en el orden en que se vieron. Las grabaciones anidadas reciben todas el lanzamiento. Fuera de un contexto no se guarda nada, y la grabación no modifica argv, descriptores ni digest: es una copia pasiva.
+- La grabación ocurre en `Boundary.python()` y `Boundary.runtime()`, no en `pass_fds()`. Se revisaron todas las llamadas de los probes y cada argv construido se lanza a continuación. Grabar en `pass_fds()` atribuía mal los lanzamientos de descendants: el envoltorio construye el argv con un Boundary con `Relay`, mientras el probe sigue pasando los descriptores del Boundary original. Con la grabación en el argv, el informe muestra `experimental:relay+ro_bind_fixture`, que es lo que se ejecutó.
+- `launcher.reports_launches` decora la función principal de cada uno de los 24 probes con `__main__`, es decir, todos salvo startup, que queda fuera del contrato (D3) y no se registra. Añade la clave `launches`. Una lista vacía significa que no se lanzó nada, por ejemplo cuando startup falla. Si un proceso hijo lanzó pero su registro no llegó o era inválido, el informe lleva `"launches": null` y `launches_unavailable` con el motivo.
+- En anchor_mount, sealed_copy y seccomp, el lanzador los importa, así que el decorador se aplica en tiempo de llamada mediante `_probe`.
+
+Procesos aparte:
+- **abrupt**: el `--worker` añade `launches` a la línea JSON de preparación que ya imprimía.
+- **supervisor_signals**: el supervisor lo añade a su JSON final.
+- **supervisor_crash**: el supervisor muere por SIGKILL antes de imprimir nada, así que escribe una línea `{"launches": [...]}` en cuanto construye el lanzamiento. Para leerla, su stdout pasa de DEVNULL a PIPE, con una lectura no bloqueante tras su muerte.
+- En los tres casos, el padre valida la entrada con `launcher.adopt`. Solo acepta pares con exactamente esas dos claves, un perfil de la lista cerrada y un digest de 64 caracteres hexadecimales. Después la mezcla en su registro.
+
+Esquema: `schema_version` no cambia. Ninguna clave existente cambia de forma; solo se añaden `launches` y, si hace falta, `launches_unavailable`. Se sustituye el par `launcher_profile` y `launcher_digest` previsto en 5.6 por una lista, porque la mayoría de los probes lanzan más de un Boundary: controles, variantes y relés.
+
+El digest incluye los números de descriptor de la fixture y del filtro. Por eso dos lanzamientos con la misma spec y los mismos números dan el mismo par, y la lista cuenta configuraciones distintas, no ejecuciones. Por ejemplo, lifecycle registra una sola entrada para sus cinco modos.
+
+Limpieza: en `trial_bwrap_descendants.py` se eliminaron `at_depth`, la reescritura de argv crudo tras `--` y la constante `PYTHON`, porque desde 9b.4 ningún builder devolvía argv crudo. El envoltorio rechaza ahora un builder llamado sin Boundary. Sus dos tests se sustituyeron por uno que fija ese rechazo, y el docstring se actualizó.
+
+Tests: `RecordingTests` en el lanzador, con un lanzamiento real de producción, inercia fuera del contexto, deduplicación y anidamiento, atribución al Boundary que construyó el argv, validación de `adopt` y la clave del informe. Rojo observado: `AttributeError` en 6 de 6 tests. `tests/test_trial_bwrap_launches.py` cubre el inventario de los 24 probes, la lista vacía sin startup y lanzamientos reales: network da `production` y su control `no_bootstrap+no_seccomp`; filesystem, `ro_bind_fixture`; descendants incluye los perfiles con `relay`; abrupt y supervisor_signals, `production` desde el hijo; supervisor_crash da `production`, y `as_pid_1` aparece solo en la ejecución de control.
+
+Comparación diferencial en este equipo. Se ejecutó cada probe con el código de HEAD (c598f17) y con el cambio, ignorando solo `elapsed_seconds`. Checks, estado y el resto de claves son idénticos; la única clave nueva es `launches`:
+
+| Probe | Checks | Entradas | Perfiles registrados |
+|---|---|---|---|
+| abrupt | 8/8 | 1 | production |
+| active_runtime | 4/4 | 1 | minimal_root |
+| anchor_mount | 9/9 | 1 | anchored_source |
+| backend | etapas idénticas | 4 | production, ro_bind_fixture |
+| bind_mounts | 6/6 | 5 | host_binds |
+| boundary | 6/6 | 2 | production, host_binds |
+| descendants | 31/31 | 11 | production, relay, ro_bind_fixture, relay+ro_bind_fixture, share_net, relay+share_net |
+| evidence | 45/45 | 1 | production |
+| fail_closed | 5/5 | 5 | writable_marker, backend_override+writable_marker, host_binds+writable_marker |
+| filesystem | 13/13 | 1 | ro_bind_fixture |
+| host_decoys | 9/9 | 1 | production |
+| immutable | 6/6 | 1 | production |
+| inherited_fds | 10/10 | 2 | leaked_fds, leaked_fds+no_bootstrap |
+| integration | 25/25 | 1 | mount_plan |
+| invalid_output | 30/30 | 1 | production |
+| lifecycle | 45/45 | 1 | production |
+| minimal_runtime | 5/5 | 1 | minimal_root |
+| network | 14/14 | 1 | production |
+| network_external | 13/13 | 2 | production, share_net |
+| processes | 25/25 | 1 | production |
+| sealed_copy | 10/10 | 1 | production |
+| seccomp | 54/54 | 2 | production, no_seccomp |
+| supervisor_crash | 10/10 | 1 | production |
+| supervisor_signals | 16/16 | 1 | production |
+
+Los perfiles experimentales se muestran sin el prefijo `experimental:`. La primera ejecución de referencia de invalid_output falló en `line_too_large_sandbox_terminated` con el código sin cambios. Dos repeticiones posteriores con el mismo código dieron 30/30, y la tabla usa la primera de ellas. Ese fallo no se atribuye a este cambio, pero queda registrado como posible intermitencia. En el mismo equipo corría a la vez otro verificador de solo lectura.

@@ -158,6 +158,7 @@ def run(base, disable_userns=True):
     return checks
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "immutable_delivery": "not_verified",
               "reason": "startup_required", "checks": {},

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 
+import trial_bwrap_launcher as launcher
 import trial_bwrap_probe as startup
 import trial_bwrap_supervisor_crash as crash
 
@@ -50,12 +51,13 @@ with storage.locked(trial):
     storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I11-SIGNAL")
     # Per-process memfds: fixture and production Boundary are built here.
     with launcher.synthetic_fixture(Path(fixture_root), life.FIXTURE_FILES) as fixture, \
-            evidence.streams(trial) as sink:
+            evidence.streams(trial) as sink, launcher.recording() as launches:
         result = life._capture_fixed(crash.launch_factory(fixture, payload), ResourcePolicy(30, 4096), sink)
     if result["reason"] is not None:
         storage.checkpoint(trial, "incomplete")
-print(json.dumps({k: result[k] for k in ("reason", "pid1_signal_sent", "pid1_exit_observed",
-                                         "launcher_killed", "both_pipes_eof")}), flush=True)
+summary = {k: result[k] for k in ("reason", "pid1_signal_sent", "pid1_exit_observed",
+                                  "launcher_killed", "both_pipes_eof")}
+print(json.dumps(dict(summary, launches=launches)), flush=True)
 sys.exit(3 if result["reason"] == "interrupted" else 0)
 '''
 
@@ -99,6 +101,13 @@ def run(root, scenario, handle_term=True):
         result = json.loads(stdout.splitlines()[0]) if stdout else {}
     except (ValueError, IndexError):
         result = {}
+    if type(result) is dict and "launches" in result:
+        try:
+            launcher.adopt(result.pop("launches"))
+        except ValueError:
+            launcher.unavailable("supervisor_record_invalid")
+    else:
+        launcher.unavailable("supervisor_record_missing")
     trials = [p for p in Path(root).iterdir() if p.name.startswith("des-trial-")]
     checks = {"signal_point_reached": len(tree) >= 3, "single_trial": len(trials) == 1}
     if not checks["single_trial"]:
@@ -133,6 +142,7 @@ def expected_checks():
              "partial_output_preserved", "incomplete_checkpoint")}
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "supervisor_signals": "not_verified",
               "reason": "startup_required", "checks": {}, "observed": {},

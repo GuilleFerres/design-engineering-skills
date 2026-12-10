@@ -17,20 +17,14 @@ def boundary():
 
 
 class UnitTests(unittest.TestCase):
-    def test_at_depth_only_rewrites_the_payload_after_separator(self):
-        # Legacy shape without the bootstrap (no probe builder returns it since 9b.4).
-        argv = ["/usr/bin/bwrap", "--unshare-all", "--", "/usr/bin/python3", "-I", "-B", "-c", "CODE", "a", "b"]
-        out = desc.at_depth(argv, 2)
-        self.assertEqual(out[:3], argv[:3])
-        self.assertEqual(out[3:9], ["/usr/bin/python3", "-I", "-B", "-c", desc.RELAY, "2"])
-        self.assertEqual(out[9:], ["CODE", "a", "b"])
-        self.assertEqual(desc.at_depth(argv, 0), argv)
-
-    def test_at_depth_rejects_an_unexpected_payload_shape(self):
-        bootstrapped = ["bwrap", "--", "/usr/bin/python3", "-I", "-B", "-c", desc.BOOTSTRAP, "CODE"]
-        for argv in (["bwrap", "/bin/sh"], ["bwrap", "--", "/bin/sh", "-c", "x"], bootstrapped):
-            with self.subTest(argv=argv), self.assertRaises(ValueError):
-                desc.at_depth(argv, 1)
+    def test_builder_without_a_boundary_is_refused(self):
+        # 9b.7: the raw-argv rewrite had no caller left and was removed.
+        self.assertFalse(hasattr(desc, "at_depth"))
+        with desc.descend(net, "probe_command", 1) as relayed:
+            for args in ((), (["/usr/bin/bwrap", "--", "/usr/bin/python3"], ["x"])):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    net.probe_command(*args)
+        self.assertEqual(relayed, [])
 
     def test_descend_restores_the_builder(self):
         original = net.probe_command

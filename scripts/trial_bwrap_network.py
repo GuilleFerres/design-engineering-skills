@@ -123,6 +123,7 @@ def control_boundary(fixture):
                              justification="compare errno with the launch before the single launcher")
 
 
+@launcher.reports_launches
 def network_probe(make_boundary=None):
     """make_boundary(fixture) is a test-only seam for the 9b.6 errno control."""
     report = {"schema_version": 1, "network": "not_verified",

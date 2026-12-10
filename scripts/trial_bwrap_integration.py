@@ -169,6 +169,7 @@ def run(base):
     return checks
 
 
+@launcher.reports_launches
 def integration_probe():
     report = {"schema_version": 1, "integration": "not_verified", "reason": "startup_required",
               "checks": {}, "boundary_verified": False, "execution_allowed": False}

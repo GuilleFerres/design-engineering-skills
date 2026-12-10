@@ -302,6 +302,97 @@ class ProductionStartTests(unittest.TestCase):
         self.assertEqual(boundary.profile, "production")
 
 
+@unittest.skipUnless(launcher.seccomp.supported(), "seccomp filter defined for x86_64 only")
+class RecordingTests(unittest.TestCase):
+    """9b.7: reports record the profile and digest of every launch they made."""
+
+    def test_records_a_real_production_launch(self):
+        if launcher.startup.startup_probe()["startup"] != "observed_success":
+            self.skipTest("Bubblewrap startup required")
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, \
+                launcher.synthetic_fixture(Path(directory) / "atlas", {"f.txt": b"rec"}) as sealed:
+            boundary = launcher.production(fixture=sealed)
+            argv, digest = boundary.python("print(1)"), boundary.digest()
+            with launcher.recording() as launches:
+                result = subprocess.run(boundary.python("print(1)"), cwd="/", env={"LANG": "C"},
+                                        stdin=subprocess.DEVNULL, capture_output=True,
+                                        pass_fds=boundary.pass_fds(), close_fds=True, timeout=10, check=False)
+            self.assertEqual((result.returncode, result.stdout), (0, b"1\n"))
+            self.assertEqual(launches, [{"profile": "production", "digest": digest}])
+            # Recording never changes what is launched.
+            self.assertEqual((boundary.python("print(1)"), boundary.digest()), (argv, digest))
+
+    def test_inert_outside_the_context(self):
+        boundary = production()
+        with launcher.recording() as launches:
+            pass
+        boundary.python("pass")
+        self.assertEqual(launches, [])
+        self.assertEqual(launcher._RECORDERS, [])
+
+    def test_dedupes_in_first_seen_order_and_nests(self):
+        first, second = production(), experimental((V.NoSeccomp(),))
+        with launcher.recording() as outer:
+            first.python("pass")
+            with launcher.recording() as inner:
+                second.python("pass")
+                first.python("pass")
+            second.python("pass")
+        self.assertEqual([e["profile"] for e in outer], ["production", "experimental:no_seccomp"])
+        self.assertEqual([e["profile"] for e in inner], ["experimental:no_seccomp", "production"])
+        self.assertEqual(outer[0]["digest"], first.digest())
+
+    def test_records_the_boundary_that_built_the_argv(self):
+        # descendants passes the original descriptors with a Relay argv.
+        original = production()
+        relayed = experimental((V.Relay(1),))
+        with launcher.recording() as launches:
+            relayed.python("pass")
+            original.pass_fds()
+        self.assertEqual(launches, [{"profile": "experimental:relay", "digest": relayed.digest()}])
+
+    def test_mutating_the_record_does_not_reach_other_recorders(self):
+        with launcher.recording() as outer, launcher.recording() as inner:
+            production().python("pass")
+            inner[0]["profile"] = "tampered"
+        self.assertEqual(outer[0]["profile"], "production")
+
+    def test_adopt_validates_child_entries(self):
+        digest = production().digest()
+        good = [{"profile": "experimental:as_pid_1", "digest": digest}]
+        with launcher.recording() as launches:
+            launcher.adopt(good)
+            launcher.adopt(good)
+        self.assertEqual(launches, good)
+        for bad in (None, {}, [{"profile": "production"}],
+                    [{"profile": "experimental:unknown", "digest": digest}],
+                    [{"profile": "production", "digest": "x" * 64}],
+                    [{"profile": "production", "digest": digest, "argv": ["--share-net"]}]):
+            with self.subTest(bad=bad), launcher.recording() as launches:
+                with self.assertRaises(ValueError):
+                    launcher.adopt(bad)
+                self.assertEqual(launches, [])
+
+    def test_report_key(self):
+        @launcher.reports_launches
+        def probe():
+            production().python("pass")
+            return {"schema_version": 1}
+        report = probe()
+        self.assertEqual(report["schema_version"], 1)
+        self.assertEqual([e["profile"] for e in report["launches"]], ["production"])
+        self.assertNotIn("launches_unavailable", report)
+
+        @launcher.reports_launches
+        def lost():
+            production().python("pass")
+            launcher.unavailable("child_report_missing")
+            return {"schema_version": 1}
+        report = lost()
+        self.assertIsNone(report["launches"])
+        self.assertEqual(report["launches_unavailable"], "child_report_missing")
+
+
 class SeparationTests(unittest.TestCase):
     def imports(self, path):
         tree = ast.parse(path.read_text())

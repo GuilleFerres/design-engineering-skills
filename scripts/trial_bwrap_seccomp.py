@@ -227,6 +227,12 @@ def observe(base):
 
 
 def probe():
+    # The launcher imports this module: import it at call time (9b.7).
+    import trial_bwrap_launcher as launcher
+    return launcher.reports_launches(_probe)()
+
+
+def _probe():
     report = empty_report()
     if not supported():
         report["reason"] = "unsupported_host"

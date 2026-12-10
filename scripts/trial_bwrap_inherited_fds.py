@@ -24,6 +24,7 @@ import trial_bwrap_experiments as experiments
 import trial_bwrap_boundary as boundary_probe
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
+import trial_bwrap_launcher as launcher
 
 LEAKS = ("read_fd", "write_fd", "socket_fd", "pipe_fd")
 PAYLOAD = r'''
@@ -164,6 +165,7 @@ def run(base, bootstrap):
             os.close(fd)
 
 
+@launcher.reports_launches
 def probe():
     report = empty_report()
     if startup.startup_probe()["startup"] != "observed_success":

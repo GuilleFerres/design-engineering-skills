@@ -12,6 +12,7 @@ import tempfile
 import trial_bwrap_minimal_runtime as minimal
 import trial_bwrap_anchor as anchor
 from trial_bwrap_runtime import manifest
+import trial_bwrap_launcher as launcher
 
 PATHS = ("/usr", "/lib", "/lib64", "/home", "/usr/bin/python3", "/bin/sh")
 EXPECTED = b"ACTIVE_RUNTIME_OK\n"
@@ -223,6 +224,7 @@ def verify(fd):
         raise ValueError("Active runtime manifest mismatch")
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version":1,"active_runtime":"not_verified","reason":"unsupported_host",
               "checks":{},"execution_allowed":False,"boundary_verified":False}

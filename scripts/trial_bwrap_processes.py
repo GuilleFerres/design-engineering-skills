@@ -97,6 +97,7 @@ def control_boundary(fixture, leaked_fd, bootstrap):
                              justification="attribution of private_fd_absent and secret_environment_absent")
 
 
+@launcher.reports_launches
 def process_probe(leak_private_fd=False, bootstrap=True):
     """Arguments other than the defaults are attribution controls for tests."""
     report = {"schema_version": 1, "processes": "not_verified",

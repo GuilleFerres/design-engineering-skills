@@ -330,6 +330,7 @@ def assess(mode, result):
     }
 
 
+@launcher.reports_launches
 def lifecycle_probe():
     report = {"schema_version": 1, "lifecycle": "not_verified",
               "reason": "startup_required", "checks": {}, "observations": {},

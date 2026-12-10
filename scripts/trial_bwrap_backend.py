@@ -13,6 +13,7 @@ import trial_bwrap_network as net
 import trial_bwrap_processes as proc
 import trial_bwrap_lifecycle as life
 from trial_isolation import CAPABILITIES
+import trial_bwrap_launcher as launcher
 
 ORDER = ("startup", "filesystem", "network", "processes", "lifecycle")
 EXPECTED = MappingProxyType({
@@ -70,6 +71,7 @@ def summarize_stage(name, raw):
             "passed_checks": sum(checks.values())}
 
 
+@launcher.reports_launches
 def diagnose():
     """Run only the five repository-owned synthetic probes, in fixed order.
 

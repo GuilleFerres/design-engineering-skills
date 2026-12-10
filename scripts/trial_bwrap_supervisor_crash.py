@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import trial_bwrap_launcher as launcher
 import trial_bwrap_lifecycle as life
 import trial_bwrap_probe as startup
 
@@ -36,7 +37,7 @@ os.execv("/usr/bin/sleep", ["sleep", "61"])
 # Sealed memfds are per process: the supervisor builds its own fixture and
 # Boundary at a path the harness owns (a killed supervisor cleans nothing).
 SUPERVISOR = r'''
-import sys
+import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import trial_bwrap_evidence as evidence
@@ -47,12 +48,22 @@ import trial_storage as storage
 from trial_bwrap_supervisor import ResourcePolicy
 payload, root, fixture_root = sys.argv[2:5]
 as_pid_1 = sys.argv[5] == "1"
+
+
+def factory(info_fd):
+    # The harness kills this process: report the launch as soon as it is built.
+    with launcher.recording() as launches:
+        launch = crash.launch_factory(fixture, payload, as_pid_1)(info_fd)
+    print(json.dumps({"launches": launches}), flush=True)
+    return launch
+
+
 trial = storage.allocate(root)
 with storage.locked(trial):
     storage.checkpoint(trial, "allocated", "SYNTHETIC-B01-4-I11")
     with launcher.synthetic_fixture(Path(fixture_root), life.FIXTURE_FILES) as fixture, \
             evidence.streams(trial) as sink:
-        life._capture_fixed(crash.launch_factory(fixture, payload, as_pid_1), ResourcePolicy(30, 4096), sink)
+        life._capture_fixed(factory, ResourcePolicy(30, 4096), sink)
     raise SystemExit("capture returned before the supervisor was killed")
 '''
 AS_PID_1_JUSTIFICATION = (
@@ -111,6 +122,14 @@ def comm(pid):
         return None
 
 
+def adopt_launches(stdout):
+    """Merge the launch record the supervisor printed on its first line (9b.7)."""
+    try:
+        launcher.adopt(json.loads(stdout.splitlines()[0])["launches"])
+    except (ValueError, IndexError, KeyError, TypeError):
+        launcher.unavailable("supervisor_record_missing")
+
+
 def exited(fd, timeout=0.0):
     return bool(select.select([fd], [], [], timeout)[0])
 
@@ -143,7 +162,7 @@ def run(root, backup, as_pid_1=False):
         [sys.executable, "-I", "-B", "-c", SUPERVISOR, str(SCRIPTS), PAYLOAD, str(root),
          str(fixture_root(root)), "1" if as_pid_1 else "0"],
         cwd="/", env={"LANG": "C"}, stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=True)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True)
     pidfds = []
     try:
         tree = wait_for_sleepers(supervisor)
@@ -172,6 +191,10 @@ def run(root, backup, as_pid_1=False):
         if supervisor.poll() is None:
             supervisor.kill()
             supervisor.wait()
+        # The pipe holds at most the record line; never block on a stray writer.
+        ready = select.select([supervisor.stdout], [], [], 1.0)[0]
+        adopt_launches(os.read(supervisor.stdout.fileno(), 65536) if ready else b"")
+        supervisor.stdout.close()
         supervisor.stderr.close()
     trials = [p for p in Path(root).iterdir() if p.name.startswith("des-trial-")]
     checks["single_trial"] = len(trials) == 1
@@ -197,6 +220,7 @@ def run(root, backup, as_pid_1=False):
     return checks, observed
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "supervisor_crash": "not_verified",
               "reason": "startup_required", "checks": {}, "observed": {},

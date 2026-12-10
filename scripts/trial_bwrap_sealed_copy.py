@@ -262,6 +262,12 @@ def run(base):
 
 
 def probe():
+    # The launcher imports this module: import it at call time (9b.7).
+    import trial_bwrap_launcher as launcher
+    return launcher.reports_launches(_probe)()
+
+
+def _probe():
     report = {"schema_version": 1, "sealed_copy": "not_verified",
               "reason": "startup_required", "checks": {},
               "boundary_verified": False, "execution_allowed": False}

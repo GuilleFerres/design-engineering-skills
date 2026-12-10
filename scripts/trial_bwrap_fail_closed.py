@@ -109,6 +109,7 @@ def blocked(name, base, fixture):
     return outcome["blocked"] and not ran and EXPECTED_REASON[name](outcome), outcome["reason"]
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "fail_closed": "not_verified",
               "reason": "startup_required", "checks": {}, "observed": {},

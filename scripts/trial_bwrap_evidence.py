@@ -11,6 +11,7 @@ import skills
 import trial_storage as storage
 import trial_bwrap_lifecycle as life
 import trial_bwrap_probe as startup
+import trial_bwrap_launcher as launcher
 
 
 def put(trial, name, data):
@@ -90,6 +91,7 @@ def run_case(root, backup, mode, host_ns):
     return checks
 
 
+@launcher.reports_launches
 def evidence_probe():
     report = {"schema_version": 1, "evidence": "not_verified",
               "reason": "startup_required", "checks": {},

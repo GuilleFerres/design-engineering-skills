@@ -23,6 +23,7 @@ import trial_bwrap_anchor as anchor
 import trial_bwrap_boundary as boundary_probe
 import trial_bwrap_probe as startup
 import trial_bwrap_sealed_copy as sealed_copy
+import trial_bwrap_launcher as launcher
 
 DECOY = b"synthetic host decoy, not a credential\n"
 
@@ -158,6 +159,7 @@ def run(base, variants=()):
     return checks
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "host_decoys": "not_verified",
               "reason": "startup_required", "checks": {},

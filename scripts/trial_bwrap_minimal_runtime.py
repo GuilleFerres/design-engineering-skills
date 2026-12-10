@@ -68,6 +68,7 @@ def command(boundary):
     return boundary.runtime(BINARY)
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "minimal_runtime": "not_verified",
               "reason": "unsupported_host", "checks": {},

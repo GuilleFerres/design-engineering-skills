@@ -97,6 +97,7 @@ def decode_checks(stdout):
     return data
 
 
+@launcher.reports_launches
 def filesystem_probe():
     report = {"schema_version": 1, "filesystem": "not_verified",
               "reason": "startup_required", "checks": {},

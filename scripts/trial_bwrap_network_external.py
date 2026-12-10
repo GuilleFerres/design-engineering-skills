@@ -223,6 +223,7 @@ def observe(share_net):
         return observed
 
 
+@launcher.reports_launches
 def network_external_probe():
     report = empty_report()
     if startup.startup_probe()["startup"] != "observed_success":

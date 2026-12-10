@@ -235,6 +235,7 @@ def run(base):
                     "main": main["assessment"]}
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "preflight_boundary": "not_verified",
               "reason": "startup_required", "checks": {}, "observed": {},

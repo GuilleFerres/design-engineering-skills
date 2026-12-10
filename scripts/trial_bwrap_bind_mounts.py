@@ -124,6 +124,7 @@ def run(base):
     return checks
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "bind_mounts": "not_verified",
               "reason": "startup_required", "checks": {},

@@ -9,9 +9,17 @@ reachable only through trial_bwrap_experiments, which the real runner never
 imports. Unknown, duplicated, incompatible or incomplete specs are refused
 before any argv exists. This is an interface separation checked by tests,
 not a security boundary against hostile code in this repository.
+
+Reports record which launches happened (9b.7): python() and runtime() build
+the argv each probe launches right away, so inside recording() they append
+the profile and digest of the Boundary that built it. That is the Boundary
+actually executed even when a wrapper swaps it (descendants relays argv from
+a Relay boundary while passing the original descriptors). The record is a
+passive copy; it never feeds back into argv, descriptors or digest.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
+import functools
 import hashlib
 import json
 import os
@@ -450,7 +458,7 @@ class Boundary:
         relay = self.spec.variant(Relay)
         if relay is not None:
             start += [RELAY, str(relay.depth)]
-        return list(self.args) + ["--", PYTHON, "-I", "-B", "-c", *start, code, *args]
+        return self._launched(list(self.args) + ["--", PYTHON, "-I", "-B", "-c", *start, code, *args])
 
     def runtime(self, path):
         """Full argv executing a static binary from the minimal root."""
@@ -459,7 +467,98 @@ class Boundary:
         _absolute(path)
         if not path.startswith(RUNTIME + "/"):
             raise ValueError("Runtime binary outside /runtime")
-        return list(self.args) + ["--", path]
+        return self._launched(list(self.args) + ["--", path])
+
+    def _launched(self, argv):
+        """Every probe launches the argv it builds at once: record it (9b.7)."""
+        if _RECORDERS:
+            _record({"profile": self.profile, "digest": self.digest()})
+        return argv
+
+
+# --- Launch record (9b.7) --------------------------------------------------
+# Each active recording() is an (entries, state) pair; empty outside them.
+_RECORDERS = []
+_HEX = frozenset("0123456789abcdef")
+
+
+def _record(entry):
+    for entries, _ in _RECORDERS:
+        if entry not in entries:
+            entries.append(dict(entry))
+
+
+@contextmanager
+def _recorder():
+    pair = ([], {})
+    _RECORDERS.append(pair)
+    try:
+        yield pair
+    finally:
+        for index, active in enumerate(_RECORDERS):
+            if active is pair:
+                del _RECORDERS[index]
+                break
+
+
+@contextmanager
+def recording():
+    """Yields the list of {"profile", "digest"} launched inside the block.
+
+    Identical pairs appear once, in first-seen order; nested recordings all
+    see the launch. Outside any recording nothing is kept.
+    """
+    with _recorder() as (entries, _):
+        yield entries
+
+
+def _valid_profile(profile):
+    if profile == "production":
+        return True
+    if type(profile) is not str or not profile.startswith("experimental:"):
+        return False
+    names = profile[len("experimental:"):].split("+")
+    known = {kind.name for kind in VARIANTS}
+    return names == sorted(set(names)) and set(names) <= known
+
+
+def adopt(entries):
+    """Merge launches a child process recorded and printed to its parent.
+
+    Only well-formed {"profile", "digest"} pairs with a closed profile name
+    are accepted; anything else raises before any entry is recorded.
+    """
+    if type(entries) is not list:
+        raise ValueError("Invalid launch record")
+    for entry in entries:
+        if (type(entry) is not dict or set(entry) != {"profile", "digest"}
+                or not _valid_profile(entry["profile"]) or type(entry["digest"]) is not str
+                or len(entry["digest"]) != 64 or not set(entry["digest"]) <= _HEX):
+            raise ValueError("Invalid launch record")
+    for entry in entries:
+        _record(entry)
+
+
+def unavailable(reason):
+    """A child launched but its record could not be read: the report says so."""
+    if type(reason) is not str or not reason:
+        raise ValueError("Invalid reason")
+    for _, state in _RECORDERS:
+        state.setdefault("unavailable", reason)
+
+
+def reports_launches(probe):
+    """Adds "launches" (or null plus "launches_unavailable") to a probe report."""
+    @functools.wraps(probe)
+    def wrapper(*args, **kwargs):
+        with _recorder() as (entries, state):
+            report = probe(*args, **kwargs)
+        if "unavailable" in state:
+            report.update(launches=None, launches_unavailable=state["unavailable"])
+        else:
+            report["launches"] = entries
+        return report
+    return wrapper
 
 
 def _fixture_args(spec):

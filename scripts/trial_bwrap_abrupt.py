@@ -64,7 +64,8 @@ def worker(root):
 def run_worker(fixture):
     r,w = os.pipe()
     try:
-        launch = worker_launch(fixture, w)
+        with launcher.recording() as launches:
+            launch = worker_launch(fixture, w)
         proc = subprocess.Popen(launch.argv,
                                 cwd="/", env={"LANG":"C"}, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -88,7 +89,7 @@ def run_worker(fixture):
             data.extend(chunk)
         if not {b"WORKLOAD_READY",b"CHILD_READY",b"GRANDCHILD_READY",b"TREE_READY"} <= set(bytes(data).splitlines()):
             raise ValueError("Missing tree markers")
-        print(json.dumps({"launcher":proc.pid}),flush=True)
+        print(json.dumps({"launcher":proc.pid,"launches":launches}),flush=True)
         # Bounded lifetime even if observer fails.
         time.sleep(15)
     finally:
@@ -101,6 +102,18 @@ def run_worker(fixture):
         proc.wait(timeout=WAIT)
         os.close(r)
         proc.stdout.close()
+
+
+def adopt_launches(obj):
+    """Merge the launch record the worker printed with its readiness (9b.7)."""
+    try:
+        launcher.adopt(obj["launches"])
+    except (ValueError, KeyError, TypeError):
+        launcher.unavailable("worker_record_invalid")
+
+
+def launcher_record_missing():
+    launcher.unavailable("worker_record_missing")
 
 
 def observe():
@@ -117,11 +130,14 @@ def observe_in(root):
                             env={"LANG":"C"},stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True)
     fds = {}
+    adopted = False
     try:
         if not select.select([proc.stdout],[],[],2*WAIT+1)[0]:
             raise TimeoutError("Worker readiness timeout")
         line = proc.stdout.readline(1024)
         obj = json.loads(line)
+        adopt_launches(obj)
+        adopted = True
         launcher = obj["launcher"]
         if type(launcher) is not int or launcher not in children(proc.pid):
             raise ValueError("Invalid launcher")
@@ -152,6 +168,9 @@ def observe_in(root):
             checks[name+"_exited"]=life.pidfd_exited(fd)
         checks["no_emergency_signal"]=all(checks[n+"_exited"] for n in fds)
     finally:
+        if not adopted:
+            # The worker may have launched before failing: never report [].
+            launcher_record_missing()
         # Cleanup never converts a failed observation into success.
         for name in ("namespace_init","grandchild","child","workload","launcher"):
             fd=fds.get(name)
@@ -170,6 +189,7 @@ def observe_in(root):
     return checks
 
 
+@launcher.reports_launches
 def probe():
     report={"schema_version":1,"abrupt_death":"not_verified","reason":"startup_required",
             "checks":{},"execution_allowed":False,"boundary_verified":False}

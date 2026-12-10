@@ -26,6 +26,7 @@ import trial_bwrap_probe as startup
 import trial_resources
 import trial_storage as storage
 from trial_bwrap_supervisor import ResourcePolicy
+import trial_bwrap_launcher as launcher
 
 LATE_DELAY = 3.0
 TIMEOUT = 8.0
@@ -165,6 +166,7 @@ def run(root):
     return checks, observed
 
 
+@launcher.reports_launches
 def probe():
     report = {"schema_version": 1, "invalid_output": "not_verified",
               "reason": "startup_required", "checks": {}, "observed": {},

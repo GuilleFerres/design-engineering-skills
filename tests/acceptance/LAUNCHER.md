@@ -143,6 +143,8 @@ Decisiones D1-D6 aprobadas por el usuario el 2026-12-10. Implementación del con
 
 Límite: es una separación de interfaz verificada por tests, no una frontera contra código hostil del propio repositorio (riesgo 4).
 
+**Cambio de la regla de separación (decisión D3 de B01.5, aprobada el 2026-12-18; pendiente de implementar).** La regla anterior dice que `claude_trials.py` no importa ni nombra el lanzador ni contiene `bwrap`. Pasará a esto: el runner importa solo el lanzador de producción y llama únicamente a `production` y a la nueva entrada `agent`; sigue sin poder importar `trial_bwrap_experiments`, y los tests comprueban además que no existe otra ruta de ejecución del agente fuera de la frontera. Hasta que B01.5.3 lo implemente, rige la regla actual y su test estático. Detalle en RUNNER-BOUNDARY.md, secciones 5.1 y 8.
+
 ## 10. Registro de subfases
 
 **9b.1** (f788053). Contrato y política, con 20 tests de rechazo. Rojo observado: ImportError del módulo inexistente.

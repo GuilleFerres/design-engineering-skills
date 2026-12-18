@@ -308,9 +308,13 @@ def execute(run, meta, case, args, evidence=None):
             raise agent_delivery.DeliveryError("preflight no permitido por la puerta de capacidades (D7): "
                                                + "; ".join(reasons))
         pre = boundary_preflight(executable, agent_name)
-        boundary = {name: {key: r[key] for key in ("returncode", "timed_out", "output_truncated", "profile",
-                                                  "digest", "executable_sha256", "limits_enforced",
-                                                  "limits_not_enforced")}
+        # B16: the runner, not the agent, records what the preflight printed, with hashes.
+        boundary = {name: {**{key: r[key] for key in ("returncode", "timed_out", "output_truncated", "profile",
+                                                      "digest", "executable_sha256", "limits_enforced",
+                                                      "limits_not_enforced")},
+                           **{f"{stream}_{field}": value for stream in ("stdout", "stderr")
+                              for field, value in (("sha256", skills.sha(r[stream].encode("utf-8"))),
+                                                   ("bytes", len(r[stream].encode("utf-8"))))}}
                     for name, r in pre.items()}
         if any(r["returncode"] != 0 or r["timed_out"] or r["output_truncated"] for r in pre.values()):
             blocked_reason = "Preflight incompleto dentro de la frontera"

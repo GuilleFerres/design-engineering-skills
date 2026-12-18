@@ -220,6 +220,13 @@ class RunnerBoundarySignalTests(unittest.TestCase):
             ran = r["preflight"]["boundary"][name]
             self.assertEqual((ran["profile"], ran["returncode"]), ("agent:preflight", 0))
             self.assertEqual(ran["limits_not_enforced"], ["processes"])
+            # B16 (criteria 5, 8): the runner records the digest and size of what the agent printed.
+            for stream in ("stdout", "stderr"):
+                self.assertRegex(ran[f"{stream}_sha256"], "^[0-9a-f]{64}$")
+                self.assertIsInstance(ran[f"{stream}_bytes"], int)
+            self.assertGreater(ran["stdout_bytes"], 0)
+        self.assertNotEqual(r["preflight"]["boundary"]["help"]["stdout_sha256"],
+                            r["preflight"]["boundary"]["version"]["stdout_sha256"])
         # D3 (dynamic): the only processes the runner started are git and Bubblewrap.
         kinds = {Path(arg).name for arg in r["spawned"]}
         self.assertLessEqual(kinds, {"git", "bwrap"}, r["spawned"])

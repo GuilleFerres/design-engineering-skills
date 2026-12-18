@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "agents": {
+    "2.1.352": {
+      "sha256": "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa",
+      "size": 319918768,
+      "dependencies": {
+        "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "bc3a160bc03c5b3d03f8eefada00cc99cb9dee5b0c1057565551b667e087df64",
+        "/usr/lib/x86_64-linux-gnu/libc.so.6": "097407f53c91508039447fce0de01efeb60360abaa6508a47ec9023ff1d63514",
+        "/usr/lib/x86_64-linux-gnu/libdl.so.2": "a03f5dd0fc276036fcd3c8f593857efee86d5c134dad1db65c5a95f8fddae719",
+        "/usr/lib/x86_64-linux-gnu/libm.so.6": "9f251faba7797b5ff70da47a84169d1d1d3f31516660f55cf301bb5647222416",
+        "/usr/lib/x86_64-linux-gnu/libpthread.so.0": "2dbaaf1b803c26fb3d9c683a151de943e9a18cdaadc1ccdb8eaa320e4f7c1495",
+        "/usr/lib/x86_64-linux-gnu/librt.so.1": "873e6886ec80b27fa32de968c4e0f1a3b9748c6552e36dc689af2ff63c0788bb"
+      }
+    }
+  }
+}

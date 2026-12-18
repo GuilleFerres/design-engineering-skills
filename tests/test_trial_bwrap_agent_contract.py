@@ -127,9 +127,10 @@ class AgentContractTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             executable().fd = 8
 
-    def test_no_argv_is_derived_before_b01_5_2(self):
-        with self.assertRaises(NotImplementedError):
-            agent().args
+    def test_argv_is_derived_from_the_spec_only(self):
+        args = agent().args
+        self.assertIsInstance(args, tuple)
+        self.assertNotIn("--", args)
 
     def test_separation_from_production_and_experiments(self):
         boundary = agent()

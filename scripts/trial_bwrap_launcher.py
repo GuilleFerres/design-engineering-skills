@@ -524,7 +524,7 @@ def recording():
 
 
 def _valid_profile(profile):
-    if profile == "production":
+    if profile in ("production", "agent:preflight"):
         return True
     if type(profile) is not str or not profile.startswith("experimental:"):
         return False
@@ -675,6 +675,39 @@ AGENT_LIMIT_CAPS = {"timeout_s": 120, "memory_bytes": 2 * 1024**3, "processes": 
                     "output_bytes": 1024 * 1024, "home_bytes": 64 * 1024 * 1024}
 AGENT_LIMIT_MIN_MEMORY = 64 * 1024 * 1024
 _VERSION = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
+PAGE = 4096
+AGENT_DIR = "/agent"
+AGENT_PATH = AGENT_DIR + "/claude"
+AGENT_EXIT_DIGEST = 97
+
+# Runs inside the sandbox as the only process before the agent: close every
+# descriptor above 2, recompute the SHA-256 of the copy Bubblewrap made and
+# refuse (exit 97) unless it equals the sealed, manifest-verified digest;
+# only then exec it with the fixed environment (RUNNER-BOUNDARY.md 5.2).
+AGENT_BOOTSTRAP = r'''
+import errno, hashlib, json, os, sys
+for name in os.listdir("/proc/self/fd"):
+    fd = int(name)
+    if fd > 2:
+        try:
+            os.close(fd)
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                raise
+expected, path, env = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+digest = hashlib.sha256()
+with open(path, "rb") as copy:
+    while chunk := copy.read(1 << 20):
+        digest.update(chunk)
+if digest.hexdigest() != expected:
+    sys.stderr.write("agent digest mismatch\n")
+    os._exit(97)
+os.execve(path, [path, *sys.argv[4:]], env)
+'''
+
+
+def page_aligned(size):
+    return -(-size // PAGE) * PAGE
 
 
 @dataclass(frozen=True)
@@ -770,7 +803,65 @@ class AgentBoundary:
 
     @property
     def args(self):
-        raise NotImplementedError("Agent argv is derived in B01.5.2")
+        """Every Bubblewrap argument before "--", derived from the spec only."""
+        return tuple(_derive_agent(self.spec))
+
+    def digest(self):
+        spec = self.spec
+        material = [self.profile, list(self.args), seccomp.digest(), spec.executable.sha256,
+                    spec.executable.version, list(self.argv), [list(pair) for pair in self.env]]
+        return hashlib.sha256(json.dumps(material).encode()).hexdigest()
+
+    def pass_fds(self):
+        """Descriptors the launch must pass; refuses unsealed memfds and rewinds the offsets."""
+        _check_sealed(self.spec.fixture)
+        _check_agent_sealed(self.spec.executable.fd)
+        os.lseek(self.spec.executable.fd, 0, os.SEEK_SET)  # Bubblewrap reads --file from here
+        return self.descriptors() + (seccomp.rewind(),)
+
+    def command(self):
+        """Full argv: the closing bootstrap verifies the copy, then execs it."""
+        executable = self.spec.executable
+        argv = list(self.args) + ["--", PYTHON, "-I", "-B", "-c", AGENT_BOOTSTRAP,
+                                  executable.sha256, AGENT_PATH, json.dumps(dict(self.env)),
+                                  *self.argv]
+        if _RECORDERS:
+            _record({"profile": self.profile, "digest": self.digest()})
+        return argv
+
+
+def _check_agent_sealed(fd):
+    try:
+        seals = fcntl.fcntl(fd, fcntl.F_GET_SEALS)
+    except OSError:
+        raise ValueError("Executable descriptor is not a sealed memfd") from None
+    if seals & sealed_copy.SEALS != sealed_copy.SEALS:
+        raise ValueError("Executable descriptor is not fully sealed")
+
+
+def _derive_agent(spec):
+    base = startup.probe_command()[:-3]
+    if base[1:1+len(NAMESPACES)] != list(NAMESPACES):
+        raise ValueError("Startup command no longer matches the launcher base")
+    if base[-2:] != ["--chdir", "/"]:
+        raise ValueError("Startup command no longer ends with the base chdir")
+    executable, limits = spec.executable, spec.limits
+    args = base[:-2] + ["--cap-drop", "ALL"] + _fixture_args(LaunchSpec(spec.fixture))
+    # The agent binary: a private tmpfs with only that file, remounted read-only.
+    args += ["--perms", "0700", "--size", str(page_aligned(executable.size)), "--tmpfs", AGENT_DIR,
+             "--perms", "0500", "--file", str(executable.fd), AGENT_PATH,
+             "--remount-ro", AGENT_DIR]
+    # Ephemeral HOME and configuration: nothing of it exists on the host.
+    env = dict(AGENT_ENV)
+    args += ["--perms", "0700", "--size", str(limits.home_bytes), "--tmpfs", AGENT_HOME]
+    for path in (os.path.dirname(env["CLAUDE_CONFIG_DIR"]), env["CLAUDE_CONFIG_DIR"], env["TMPDIR"]):
+        args += ["--perms", "0700", "--dir", path]
+    args += ["--chdir", "/atlas", "--seccomp", str(seccomp.filter_fd())]
+    if spec.info_fd is not None:
+        args += ["--info-fd", str(spec.info_fd)]
+    if "--" in args or any(type(arg) is not str for arg in args):
+        raise ValueError("Invalid derived arguments")
+    return args
 
 
 def agent(*, fixture, executable, preflight, info_fd=None, limits=None):

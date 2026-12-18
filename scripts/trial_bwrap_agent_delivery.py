@@ -85,17 +85,24 @@ def active_seal_checks(fd):
             "seal": refused(lambda: fcntl.fcntl(fd, fcntl.F_ADD_SEALS, F_SEAL_FUTURE_WRITE))}
 
 
+def _no_duplicates(pairs):
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("Duplicate key in the agent manifest")
+    return dict(pairs)
+
+
 def load_manifest(path=MANIFEST):
     try:
-        manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+        manifest = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates)
     except (OSError, ValueError):
         raise DeliveryError("Agent manifest is missing or unreadable") from None
     return manifest
 
 
 def _entry(manifest, version):
-    if (type(manifest) is not dict or manifest.get("schema_version") != 1
-            or type(manifest.get("agents")) is not dict):
+    if (type(manifest) is not dict or type(manifest.get("schema_version")) is not int
+            or manifest["schema_version"] != 1 or type(manifest.get("agents")) is not dict):
         raise DeliveryError("Invalid agent manifest")
     for known, entry in manifest["agents"].items():
         try:
@@ -115,7 +122,7 @@ def _entry(manifest, version):
 
 def _open_regular(path):
     try:
-        fd = os.open(os.path.realpath(path), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        fd = os.open(os.path.realpath(path), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)  # a FIFO must not block
     except OSError:
         raise DeliveryError("Cannot open the agent executable") from None
     try:

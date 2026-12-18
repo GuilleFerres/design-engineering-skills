@@ -172,6 +172,40 @@ class BlockingTests(unittest.TestCase):
                     pass
             self.assertEqual(fds(), before)
 
+    def test_a_fifo_does_not_block_or_keep_the_lock(self):
+        syn = Synthetic(self)
+        fifo = Path(syn.dir.name) / "fifo"
+        os.mkfifo(fifo)
+        before = fds()
+        done = []
+        import threading
+
+        def attempt():
+            try:
+                with delivery.delivered(fifo, syn.version, manifest=syn.manifest):
+                    pass
+            except delivery.DeliveryError:
+                done.append(True)
+        worker = threading.Thread(target=attempt, daemon=True)
+        worker.start()
+        worker.join(5)
+        self.assertEqual(done, [True])
+        self.assertEqual(fds(), before)
+        with delivered(Synthetic(self)):
+            pass
+
+    def test_duplicate_keys_and_boolean_schema_are_refused(self):
+        syn = Synthetic(self)
+        path = Path(syn.dir.name) / "manifest.json"
+        good = json.dumps(syn.manifest)
+        path.write_text(good.replace('"agents"', '"agents": {}, "agents"', 1))
+        with self.assertRaises(delivery.DeliveryError):
+            delivery.load_manifest(path)
+        syn.manifest["schema_version"] = True
+        with self.assertRaises(delivery.DeliveryError):
+            with delivered(syn):
+                pass
+
     def test_dependency_mismatch_and_missing(self):
         dep = Synthetic(self, content=b"library")
         good = Synthetic(self, dependencies={str(dep.path): sha(b"library")})

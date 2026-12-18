@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import tempfile
 import threading
 
 import trial_bwrap_launcher as launcher
@@ -106,7 +107,7 @@ def _entry(manifest, version):
         raise DeliveryError("Invalid agent manifest")
     for known, entry in manifest["agents"].items():
         try:
-            launcher.AgentExecutable(3, entry["sha256"], entry["size"], known)
+            launcher._check_executable_fields(3, entry["sha256"], entry["size"], known)
             deps = entry["dependencies"]
             ok = type(deps) is dict and all(
                 type(k) is str and k.startswith("/") and type(v) is str and len(v) == 64
@@ -118,6 +119,27 @@ def _entry(manifest, version):
     if version not in manifest["agents"]:
         raise DeliveryError(f"Agent version {version!r} is not in the manifest")
     return manifest["agents"][version]
+
+
+def _process_lock():
+    """An advisory flock shared by every runner process of this user (one agent at a time)."""
+    path = Path(tempfile.gettempdir()) / f"des-agent-delivery-{os.getuid()}.lock"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise DeliveryError("Cannot open the delivery lock") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise DeliveryError("The delivery lock is not a private regular file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise DeliveryError("Another agent delivery is active in another process") from None
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _open_regular(path):
@@ -162,8 +184,9 @@ def delivered(path, version, *, manifest=None):
     """Yield an AgentExecutable backed by a sealed, verified memfd; close it on exit."""
     if not _LOCK.acquire(blocking=False):
         raise DeliveryError("Another agent delivery is active")
-    memfd = None
+    memfd = lock_fd = None
     try:
+        lock_fd = _process_lock()
         entry = _entry(load_manifest() if manifest is None else manifest, version)
         source, size = _open_regular(path)
         try:
@@ -176,8 +199,14 @@ def delivered(path, version, *, manifest=None):
         for dependency, expected in sorted(entry["dependencies"].items()):
             if _sha256_file(dependency) != expected:
                 raise DeliveryError(f"Dependency {dependency} does not match the manifest")
-        yield launcher.AgentExecutable(memfd, digest, hashed, version)
+        executable = launcher._mint_executable(memfd, digest, hashed, version)
+        try:
+            yield executable
+        finally:
+            launcher._retire_executable(executable)
     finally:
         if memfd is not None:
             os.close(memfd)
+        if lock_fd is not None:
+            os.close(lock_fd)
         _LOCK.release()

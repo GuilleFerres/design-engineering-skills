@@ -18,13 +18,18 @@ a Relay boundary while passing the original descriptors). The record is a
 passive copy; it never feeds back into argv, descriptors or digest.
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import fcntl
 import functools
 import hashlib
 import json
 import os
 import re
+import resource
+import selectors
+import signal
+import subprocess
+import time
 
 import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
@@ -710,23 +715,50 @@ def page_aligned(size):
     return -(-size // PAGE) * PAGE
 
 
+_EXE_TOKEN = object()  # held by this module; delivery mints through _mint_executable
+_LIVE_EXECUTABLES = {}
+
+
 @dataclass(frozen=True)
 class AgentExecutable:
-    """A sealed, verified memfd holding the agent binary (delivery: B01.5.2)."""
+    """A sealed, verified memfd holding the agent binary (delivery: B01.5.2).
+
+    Built only through _mint_executable by trial_bwrap_agent_delivery, so
+    the runner can launch nothing but what delivered() produced. This is an
+    interface separation, not a defence against hostile code in this repo.
+    """
     fd: int
     sha256: str
     size: int
     version: str
+    _token: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
-        _fd(self.fd)
-        if (type(self.sha256) is not str or len(self.sha256) != 64
-                or not set(self.sha256) <= _HEX):
-            raise ValueError("Invalid executable digest")
-        if type(self.size) is not int or not 0 < self.size <= MAX_AGENT_BYTES:
-            raise ValueError("Invalid executable size")
-        if type(self.version) is not str or not _VERSION.fullmatch(self.version):
-            raise ValueError("Invalid executable version")
+        _check_executable_fields(self.fd, self.sha256, self.size, self.version)
+        if self._token is not _EXE_TOKEN:
+            raise PermissionError("Agent executables come only from delivery")
+
+
+def _check_executable_fields(fd, sha256, size, version):
+    _fd(fd)
+    if type(sha256) is not str or len(sha256) != 64 or not set(sha256) <= _HEX:
+        raise ValueError("Invalid executable digest")
+    if type(size) is not int or not 0 < size <= MAX_AGENT_BYTES:
+        raise ValueError("Invalid executable size")
+    if type(version) is not str or not _VERSION.fullmatch(version):
+        raise ValueError("Invalid executable version")
+
+
+def _mint_executable(fd, sha256, size, version):
+    """Used only by trial_bwrap_agent_delivery (and by tests that forge lies)."""
+    executable = AgentExecutable(fd, sha256, size, version, _token=_EXE_TOKEN)
+    _LIVE_EXECUTABLES[id(executable)] = executable
+    return executable
+
+
+def _retire_executable(executable):
+    """Its descriptor closed: the number may be reused, so it can no longer launch."""
+    _LIVE_EXECUTABLES.pop(id(executable), None)
 
 
 @dataclass(frozen=True)
@@ -757,8 +789,9 @@ class AgentSpec:
     def __post_init__(self):
         if type(self.fixture) is not SealedFixture or self.fixture.target != "/atlas":
             raise ValueError("The agent needs a sealed fixture mounted at /atlas")
-        if type(self.executable) is not AgentExecutable:
-            raise ValueError("Invalid agent executable")
+        if (type(self.executable) is not AgentExecutable
+                or _LIVE_EXECUTABLES.get(id(self.executable)) is not self.executable):
+            raise ValueError("Invalid or no longer delivered agent executable")
         if type(self.preflight) is not str or self.preflight not in AGENT_PREFLIGHT:
             raise ValueError("Preflight outside the closed list")
         if self.info_fd is not None:
@@ -868,6 +901,71 @@ def agent(*, fixture, executable, preflight, info_fd=None, limits=None):
     """The only agent entry point: closed preflight, no network, fixed environment."""
     return AgentBoundary(AgentSpec(fixture, executable, preflight, info_fd,
                                    AgentLimits() if limits is None else limits), _gate=_GATE)
+
+
+# Environment for Bubblewrap itself: never the runner's (LD_PRELOAD and the like).
+BWRAP_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+ENFORCED_LIMITS = ["memory_bytes", "output_bytes", "timeout_s"]
+NOT_ENFORCED_LIMITS = ["processes"]  # no per-sandbox process cap without a cgroup (RUNNER-BOUNDARY.md 9)
+
+
+def run_argv(argv, pass_fds, limits):
+    """Run argv in its own session, killing the group on timeout or output overflow."""
+    def apply_limits():
+        resource.setrlimit(resource.RLIMIT_AS, (limits.memory_bytes, limits.memory_bytes))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=dict(BWRAP_ENV), cwd="/",
+                               pass_fds=tuple(pass_fds), start_new_session=True,
+                               preexec_fn=apply_limits)
+    out, err, total = bytearray(), bytearray(), 0
+    timed_out = truncated = False
+    deadline = time.monotonic() + limits.timeout_s
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ, out)
+    selector.register(process.stderr, selectors.EVENT_READ, err)
+    try:
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            for key, _ in selector.select(min(remaining, 0.5)):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                room = limits.output_bytes - total
+                key.data.extend(chunk[:max(room, 0)])
+                total += min(len(chunk), max(room, 0))
+                if len(chunk) > room:
+                    truncated = True
+            if truncated:
+                break
+        if not timed_out and not truncated:
+            try:
+                process.wait(max(deadline - time.monotonic(), 0.01))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    finally:
+        if timed_out or truncated or process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait()
+        selector.close()
+        process.stdout.close()
+        process.stderr.close()
+    return {"returncode": process.returncode, "timed_out": timed_out, "output_truncated": truncated,
+            "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace"),
+            "limits_enforced": list(ENFORCED_LIMITS), "limits_not_enforced": list(NOT_ENFORCED_LIMITS)}
+
+
+def run_preflight(boundary):
+    """Launch the closed --help/--version preflight of an agent boundary and capture it."""
+    require_agent(boundary)
+    return run_argv(boundary.command(), boundary.pass_fds(), boundary.limits)
 
 
 def require_agent(boundary):

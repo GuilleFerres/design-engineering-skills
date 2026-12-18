@@ -10,7 +10,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -124,7 +126,7 @@ class SealingTests(unittest.TestCase):
             for seals in (0, fcntl.F_SEAL_WRITE, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL):
                 fd = sealed_memfd(syn.content, seals)
                 self.addCleanup(os.close, fd)
-                exe = launcher.AgentExecutable(fd, sha(syn.content), len(syn.content), syn.version)
+                exe = launcher._mint_executable(fd, sha(syn.content), len(syn.content), syn.version)
                 boundary = launcher.agent(fixture=fx, executable=exe, preflight="version")
                 with self.assertRaises(ValueError):
                     boundary.pass_fds()
@@ -237,7 +239,7 @@ class LifecycleTests(unittest.TestCase):
         syn = Synthetic(self)
         before = fds()
         with delivered(syn) as exe:
-            self.assertEqual(len(fds()), len(before) + 1)
+            self.assertGreater(len(fds()), len(before))
             fd = exe.fd
         self.assertEqual(fds(), before)
         with self.assertRaises(OSError):
@@ -270,7 +272,43 @@ class LifecycleTests(unittest.TestCase):
             inode = os.fstat(first.fd).st_ino
         with delivered(syn) as second:
             self.assertIsNot(first, second)
-        self.assertIsInstance(inode, int)
+            self.assertNotEqual(os.fstat(second.fd).st_ino, inode)  # a fresh memfd, not the old one
+
+
+class ProvenanceAndLockTests(unittest.TestCase):
+    def test_a_delivered_executable_is_retired_on_exit(self):
+        syn = Synthetic(self)
+        with tempfile.TemporaryDirectory() as tmp, \
+                launcher.synthetic_fixture(Path(tmp) / "fx", {"a.txt": b"x"}) as fx:
+            with delivered(syn) as exe:
+                launcher.agent(fixture=fx, executable=exe, preflight="version")
+            with self.assertRaises(ValueError):
+                launcher.agent(fixture=fx, executable=exe, preflight="version")
+
+    def test_only_one_agent_across_processes(self):
+        syn = Synthetic(self)
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, %r)\n"
+             "import trial_bwrap_agent_delivery as d\n"
+             "m = %r\n"
+             "with d.delivered(%r, %r, manifest=m):\n"
+             "    print('held', flush=True); sys.stdin.readline()\n"
+             % (str(SCRIPTS), syn.manifest, str(syn.path), syn.version)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.stdin.close)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        before = fds()
+        with self.assertRaises(delivery.DeliveryError):
+            with delivered(syn):
+                pass
+        self.assertEqual(fds(), before)
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+        holder.wait(30)
+        with delivered(syn):
+            pass
 
 
 class LaunchTests(unittest.TestCase):
@@ -307,7 +345,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_wrong_digest_is_refused_inside_the_sandbox(self):
         syn, exe, fx, _ = self.with_boundary()
-        lie = launcher.AgentExecutable(exe.fd, "0" * 64, exe.size, exe.version)
+        lie = launcher._mint_executable(exe.fd, "0" * 64, exe.size, exe.version)
         boundary = self.boundary(lie, fx)
         result = subprocess.run(boundary.command(), pass_fds=boundary.pass_fds(),
                                 capture_output=True, text=True, timeout=60)
@@ -320,7 +358,7 @@ class LaunchTests(unittest.TestCase):
         evil = syn.content + b"\0"
         fd = sealed_memfd(evil, sum(getattr(fcntl, n) for n in SEAL_NAMES))
         self.addCleanup(os.close, fd)
-        exe = launcher.AgentExecutable(fd, sha(syn.content), len(evil), syn.version)
+        exe = launcher._mint_executable(fd, sha(syn.content), len(evil), syn.version)
         with tempfile.TemporaryDirectory() as tmp, \
                 launcher.synthetic_fixture(Path(tmp) / "fx", {"a.txt": b"x"}) as fx:
             boundary = self.boundary(exe, fx)
@@ -406,9 +444,64 @@ print(json.dumps(out))
         _, exe, fx, boundary = self.with_boundary()
         other = self.boundary(exe, fx, preflight="help")
         self.assertNotEqual(boundary.digest(), other.digest())
-        lie = launcher.AgentExecutable(exe.fd, "0" * 64, exe.size, exe.version)
+        lie = launcher._mint_executable(exe.fd, "0" * 64, exe.size, exe.version)
         self.assertNotEqual(boundary.digest(), self.boundary(lie, fx).digest())
         self.assertEqual(boundary.digest(), self.boundary(exe, fx).digest())
+
+
+class RunPreflightTests(unittest.TestCase):
+    def prepared(self, **limits):
+        syn = Synthetic(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fctx = launcher.synthetic_fixture(Path(tmp.name) / "fx", {"a.txt": b"x"})
+        fx = fctx.__enter__()
+        self.addCleanup(fctx.__exit__, None, None, None)
+        dctx = delivered(syn)
+        exe = dctx.__enter__()
+        self.addCleanup(dctx.__exit__, None, None, None)
+        return launcher.agent(fixture=fx, executable=exe, preflight="version",
+                              limits=launcher.AgentLimits(**limits))
+
+    def test_runs_and_reports_the_enforced_limits(self):
+        result = launcher.run_preflight(self.prepared())
+        self.assertEqual(result["returncode"], 0)
+        self.assertTrue(result["stdout"].startswith("Python 3."))
+        self.assertEqual((result["timed_out"], result["output_truncated"]), (False, False))
+        self.assertEqual(result["limits_enforced"], ["memory_bytes", "output_bytes", "timeout_s"])
+        self.assertEqual(result["limits_not_enforced"], ["processes"])
+
+    def test_bwrap_gets_a_clean_environment(self):
+        with unittest.mock.patch.dict(os.environ, {"LD_PRELOAD": "/nonexistent.so", "EVIL": "1"}):
+            result = launcher.run_preflight(self.prepared())
+        self.assertEqual((result["returncode"], result["stderr"]), (0, ""))
+
+    def test_output_is_capped_and_the_group_is_killed(self):
+        boundary = self.prepared(output_bytes=1024)
+        argv = list(boundary.args) + ["--", launcher.PYTHON, "-I", "-B", "-c",
+                                       "import sys\nwhile True: sys.stdout.write('x' * 4096); sys.stdout.flush()"]
+        result = launcher.run_argv(argv, boundary.pass_fds(), boundary.limits)
+        self.assertTrue(result["output_truncated"])
+        self.assertLessEqual(len(result["stdout"]) + len(result["stderr"]), 1024)
+
+    def test_timeout_kills_the_whole_group(self):
+        boundary = self.prepared(timeout_s=1)
+        argv = list(boundary.args) + ["--", launcher.PYTHON, "-I", "-B", "-c", "import time; time.sleep(60)"]
+        started = time.monotonic()
+        result = launcher.run_argv(argv, boundary.pass_fds(), boundary.limits)
+        self.assertTrue(result["timed_out"])
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_memory_limit_is_applied(self):
+        boundary = self.prepared(memory_bytes=launcher.AGENT_LIMIT_MIN_MEMORY)
+        argv = list(boundary.args) + ["--", launcher.PYTHON, "-I", "-B", "-c",
+                                       "x = bytearray(512 * 1024 * 1024); print('allocated')"]
+        result = launcher.run_argv(argv, boundary.pass_fds(), boundary.limits)
+        self.assertNotIn("allocated", result["stdout"])
+
+    def test_only_agent_boundaries_run(self):
+        with self.assertRaises(PermissionError):
+            launcher.run_preflight("not a boundary")
 
 
 class ManifestFileTests(unittest.TestCase):

@@ -25,7 +25,7 @@ def fixture(**changes):
 def executable(**changes):
     values = {"fd": 7, "sha256": SHA, "size": 305 * 1024 * 1024, "version": "2.1.352"}
     values.update(changes)
-    return launcher.AgentExecutable(**values)
+    return launcher._mint_executable(**values)
 
 
 def agent(**changes):
@@ -85,6 +85,16 @@ class AgentContractTests(unittest.TestCase):
             agent(executable="claude")
         with self.assertRaises(ValueError):
             agent(executable=None)
+
+    def test_executables_only_come_from_delivery(self):
+        with self.assertRaises(PermissionError):
+            launcher.AgentExecutable(7, SHA, 10, "2.1.352")
+        with self.assertRaises(PermissionError):
+            launcher.AgentExecutable(7, SHA, 10, "2.1.352", _token=object())
+        exe = executable()
+        launcher._retire_executable(exe)
+        with self.assertRaises(ValueError):
+            agent(executable=exe)  # no longer delivered: its descriptor may be reused
 
     def test_descriptors_must_be_distinct(self):
         with self.assertRaises(ValueError):

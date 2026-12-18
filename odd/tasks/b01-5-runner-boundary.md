@@ -13,7 +13,7 @@ Objetivo: lanzar el agente (solo preflight D8) por la frontera de producción, c
 - T1 [S1-S4] B01.5.1 contrato de agent(). Ruta: inline. Hecha: fe48dbc (RED 11 errores, GREEN 14/14).
 - T2 [S1-S3] B01.5.2 entrega sellada + manifiesto + derivación de argv. Ruta: inline. Riesgo: item 2 (sandbox) y 3 (contrato compartido del lanzador) → verificador independiente al final. Estado: hecha y verificada (verificador independiente PASS con hallazgos; FIFO, claves duplicadas y schema booleano corregidos; resto como riesgos residuales para B01.5.3). Commits b34ee4f y el de la corrección. Medición previa: 1cf3ca3 (bloqueo) y d00a8ba (opción 1 aprobada).
 - T3 [S4] B01.5.3 runner. Ruta: inline. Riesgo: item 2 y 3 (frontera y contrato del runner). Hecha: e942098 (3a: llave, candado, lanzamiento acotado) y el commit de 3b (runner, tests D3, señales). Verificado de forma independiente y revisión nativa aprobada (791ce8c).
-- T4 [S3] B01.5.4 registro de capacidades y puerta. Ruta: inline. Riesgo: item 2 (puerta de seguridad). Hecha en el commit de B01.5.4; verificado de forma independiente, hallazgos corregidos; revisión nativa pendiente de tu consentimiento.
+- T4 [S3] B01.5.4 registro de capacidades y puerta. Ruta: inline. Riesgo: item 2 (puerta de seguridad). Hecha en el commit de B01.5.4; verificado de forma independiente, hallazgos corregidos; revisión nativa aprobada.
 - T5 B01.5.5 verificación independiente. Pendiente.
 
 ## Log

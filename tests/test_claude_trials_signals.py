@@ -66,7 +66,8 @@ for name in ("system", "fork", "posix_spawn", "execv", "execve", "execvp", "pope
 import atexit
 atexit.register(lambda: print("SPAWNED " + json.dumps(spawned), file=sys.stderr))
 import claude_trials
-claude_trials.PREFLIGHT_ENABLED = {enabled!r}
+if {enabled!r}:
+    claude_trials.preflight_gate = lambda version: []
 sys.argv = ["claude_trials.py"] + {argv!r}
 raise SystemExit(claude_trials.main())
 '''
@@ -237,11 +238,11 @@ class RunnerBoundarySignalTests(unittest.TestCase):
                               capture_output=True, timeout=180)
         trial = Path(re.search(r"(?m)^Ensayo: (.+)$", done.stdout).group(1))
         execution = skills.read_json(trial / "evidence/execution.json")
-        self.assertEqual((execution["status"], execution["reason"]),
-                         ("blocked", "Frontera: " + t.PREFLIGHT_NOT_AUTHORIZED))
+        self.assertEqual(execution["status"], "blocked")
+        self.assertTrue(execution["reason"].startswith("Frontera: preflight no permitido por la puerta"))
+        self.assertIn("Capacidad no verificada: sealed_delivery", execution["reason"])
         spawned = json.loads(re.search(r"(?m)^SPAWNED (.+)$", done.stderr).group(1))
         self.assertEqual({Path(a).name for a in spawned}, {"git"})
-        self.assertFalse(t.PREFLIGHT_ENABLED)
 
     def test_a_version_missing_from_the_manifest_blocks_before_any_launch(self):
         # The synthetic file is installed but the manifest pins another hash.

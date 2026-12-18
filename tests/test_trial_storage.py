@@ -353,7 +353,7 @@ class StorageTests(unittest.TestCase):
                  patch.object(runner, "git", side_effect=lambda *a: fixture if a[0] == "archive" else b"revision"), \
                  patch.object(skills, "install"), \
                  patch.object(runner.shutil, "which", return_value="/fake/claude"), \
-                 patch.object(runner, "PREFLIGHT_ENABLED", True), \
+                 patch.object(runner, "preflight_gate", return_value=[]), \
                  patch.object(runner, "agent_version", return_value="2.1.333"), \
                  preflight_patch, \
                  patch.object(runner.trial_resources, "run_group") as agent, \

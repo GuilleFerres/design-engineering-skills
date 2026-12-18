@@ -24,6 +24,7 @@ import acceptance
 import skills
 import trial_bwrap_agent_delivery as agent_delivery
 import trial_bwrap_launcher as launcher
+import trial_capabilities
 import trial_resources
 import trial_storage
 import importlib.util
@@ -254,11 +255,13 @@ def draft(case, meta, model, version, environment, session, status, reason=None)
     return {"schema_version": 1, "runs": [row]}
 
 
-# D8: the real preflight needs the capability gate (B01.5.4) and the user's express go-ahead.
-# Until then no agent starts, not even for --help/--version. Only tests flip this.
-PREFLIGHT_ENABLED = False
-PREFLIGHT_NOT_AUTHORIZED = ("Preflight del agente no autorizado todavía (D8): falta la puerta de capacidades "
-                            "(B01.5.4) y la confirmación expresa del usuario; no se ha lanzado ningún agente")
+def preflight_gate(version):
+    """D6/D7/D8: reasons the in-code gate refuses the real preflight (empty = allowed).
+    Nothing starts unless every required capability is verified for this exact code, host
+    and agent, and the user has expressly authorized the preflight."""
+    return trial_capabilities.gate(version)
+
+
 TASKS_DISABLED = ("Ejecución de tareas no disponible: sin red ni credenciales (D1, D2) y sin "
                   "capacidades verificadas (D7); solo se ejecuta el preflight dentro de la frontera")
 
@@ -299,9 +302,12 @@ def execute(run, meta, case, args, evidence=None):
     # the closed --help/--version preflight (D8); tasks are never launched.
     version, mode, boundary, blocked_reason = "unknown", "flag", None, None
     try:
-        if not PREFLIGHT_ENABLED:
-            raise agent_delivery.DeliveryError(PREFLIGHT_NOT_AUTHORIZED)
-        pre = boundary_preflight(executable, agent_version(executable))
+        agent_name = agent_version(executable)
+        reasons = preflight_gate(agent_name)
+        if reasons:
+            raise agent_delivery.DeliveryError("preflight no permitido por la puerta de capacidades (D7): "
+                                               + "; ".join(reasons))
+        pre = boundary_preflight(executable, agent_name)
         boundary = {name: {key: r[key] for key in ("returncode", "timed_out", "output_truncated", "profile",
                                                   "digest", "executable_sha256", "limits_enforced",
                                                   "limits_not_enforced")}

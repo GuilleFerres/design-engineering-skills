@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Capability registry and in-code gate for the agent boundary (RUNNER-BOUNDARY.md, D6/D7).
+
+The registry is a versioned file that this module only READS: it never writes it and never
+derives a status from help text, an operator flag or a unit test. A capability is `verified`
+only if its entry carries the five D6 conditions and the fingerprint of the code, manifest,
+host and agent it was measured against still matches; any change returns it to `not_verified`.
+Starts no process (the bwrap binary is fingerprinted by reading it)."""
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REGISTRY = HERE / "agent_capabilities.json"
+MANIFEST = HERE / "agent_manifest.json"
+# Code that defines the boundary, its profile and its security policies (seccomp).
+BOUNDARY_FILES = ("trial_bwrap_launcher.py", "trial_bwrap_agent_delivery.py", "trial_bwrap_anchor.py",
+                  "trial_bwrap_anchor_mount.py", "trial_bwrap_probe.py", "trial_bwrap_sealed_copy.py",
+                  "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py")
+PREFLIGHT_REQUIRED = ("sealed_delivery", "network_blocked", "env_isolated", "ephemeral_home",
+                      "descriptors_closed", "signal_termination", "resource_limits")
+# Tasks also need a mediated provider channel and non-personal authentication (D1, D2).
+TASK_REQUIRED = PREFLIGHT_REQUIRED + ("provider_channel", "credential_free_auth")
+KNOWN = frozenset(TASK_REQUIRED)
+EVIDENCE_FIELDS = ("profile", "fingerprint", "negative_control", "independent_verifier", "approval")
+APPROVAL_PREFIX = "Decisión del usuario ("
+
+
+class RegistryError(ValueError):
+    pass
+
+
+def _sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def fingerprint(agent_version, *, scripts=HERE, bwrap=None):
+    """Everything whose change invalidates a measurement, one named component each."""
+    bwrap = bwrap if bwrap is not None else shutil.which("bwrap")
+    parts = {name: _sha(Path(scripts) / name) for name in BOUNDARY_FILES}
+    parts["manifest"] = _sha(Path(scripts) / "agent_manifest.json")
+    parts["kernel"] = os.uname().release
+    parts["arch"] = os.uname().machine
+    real = os.path.realpath(bwrap) if bwrap else None
+    parts["bwrap"] = _sha(real) if real and os.path.isfile(real) else "absent"
+    parts["agent_version"] = agent_version
+    return parts
+
+
+def _pairs(items):
+    keys = [key for key, _ in items]
+    if len(keys) != len(set(keys)):
+        raise RegistryError("Clave duplicada en el registro")
+    return dict(items)
+
+
+def load(path=REGISTRY):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_pairs)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RegistryError(f"Registro ilegible: {exc}") from None
+    if not isinstance(data, dict) or set(data) != {"schema_version", "preflight_authorization", "capabilities"} \
+            or isinstance(data["schema_version"], bool) or data["schema_version"] != 1:
+        raise RegistryError("Estructura de registro no válida")
+    auth = data["preflight_authorization"]
+    if auth is not None and not (isinstance(auth, str) and auth.startswith(APPROVAL_PREFIX)):
+        raise RegistryError("La autorización del preflight debe ser una «Decisión del usuario (fecha)»")
+    caps = data["capabilities"]
+    if not isinstance(caps, dict) or set(caps) != KNOWN:
+        raise RegistryError("Capacidades desconocidas o ausentes")
+    for name, entry in caps.items():
+        if not isinstance(entry, dict) or entry.get("status") not in ("verified", "not_verified"):
+            raise RegistryError(f"{name}: estado no válido")
+        if entry["status"] == "not_verified":
+            if set(entry) != {"status"}:
+                raise RegistryError(f"{name}: una capacidad no verificada no lleva evidencias")
+            continue
+        if set(entry) != {"status", *EVIDENCE_FIELDS}:
+            raise RegistryError(f"{name}: faltan o sobran evidencias de D6")
+        if not all(isinstance(entry[f], str if f != "fingerprint" else dict) and entry[f] for f in EVIDENCE_FIELDS):
+            raise RegistryError(f"{name}: evidencias vacías o con tipo incorrecto")
+        if not entry["approval"].startswith(APPROVAL_PREFIX):
+            raise RegistryError(f"{name}: la aprobación debe ser una «Decisión del usuario (fecha)»")
+    return data
+
+
+def gate(agent_version, *, task=False, registry=REGISTRY, current=None):
+    """Reasons that block the launch; an empty list means every requirement holds."""
+    try:
+        data = load(registry)
+        current = current if current is not None else fingerprint(agent_version)
+    except (RegistryError, OSError) as exc:
+        return [f"Registro de capacidades inutilizable: {exc}"]
+    reasons = []
+    for name in (TASK_REQUIRED if task else PREFLIGHT_REQUIRED):
+        entry = data["capabilities"][name]
+        if entry["status"] != "verified":
+            reasons.append(f"Capacidad no verificada: {name}")
+            continue
+        changed = sorted(k for k in current.keys() | entry["fingerprint"].keys()
+                         if current.get(k) != entry["fingerprint"].get(k))
+        if changed:
+            reasons.append(f"Capacidad invalidada por cambios en {', '.join(changed)}: {name}")
+    if not task and data["preflight_authorization"] is None:
+        reasons.append("Falta la autorización expresa del usuario para el preflight real (D8)")
+    return reasons

@@ -444,7 +444,7 @@ class SeparationTests(unittest.TestCase):
         self.assertEqual(self.imports(runner), {
             "argparse", "io", "json", "os", "re", "shutil", "stat", "subprocess", "sys", "tarfile", "tempfile",
             "time", "uuid", "pathlib", "acceptance", "skills", "trial_bwrap_agent_delivery",
-            "trial_bwrap_launcher", "trial_resources", "trial_storage", "importlib.util"})
+            "trial_bwrap_launcher", "trial_capabilities", "trial_resources", "trial_storage", "importlib.util"})
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:  # no aliasing of the process-starting modules

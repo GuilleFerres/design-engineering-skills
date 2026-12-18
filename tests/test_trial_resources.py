@@ -119,7 +119,7 @@ class ResourceTests(unittest.TestCase):
             case = {"id": "TEST", "prompt": "synthetic", "required_checks": [], "forbidden_actions": []}
             help_text = "\n".join("  " + f + " <value>" for f in t.FLAGS)
             with patch.dict(os.environ, {}, clear=True), patch.object(t.shutil, "which", return_value="/fake/claude"), \
-                 patch.object(t, "PREFLIGHT_ENABLED", True), patch.object(t, "agent_version", return_value="2.1.333"), \
+                 patch.object(t, "preflight_gate", return_value=[]), patch.object(t, "agent_version", return_value="2.1.333"), \
                  patch.object(t, "boundary_preflight", return_value=preflight(help_text)), \
                  patch.object(r, "run_group") as agent, patch.object(r, "supervise") as supervisor:
                 # D7: tasks are never launched, so there is no excess to hide; the run stays blocked.

@@ -5,3 +5,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Índice local de skills del agente (generado, con rutas absolutas)
+/.atl/

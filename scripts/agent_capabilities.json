@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "preflight_authorization": null,
+  "capabilities": {
+    "sealed_delivery": {"status": "not_verified"},
+    "network_blocked": {"status": "not_verified"},
+    "env_isolated": {"status": "not_verified"},
+    "ephemeral_home": {"status": "not_verified"},
+    "descriptors_closed": {"status": "not_verified"},
+    "signal_termination": {"status": "not_verified"},
+    "resource_limits": {"status": "not_verified"},
+    "provider_channel": {"status": "not_verified"},
+    "credential_free_auth": {"status": "not_verified"}
+  }
+}

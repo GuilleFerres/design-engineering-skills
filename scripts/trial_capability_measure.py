@@ -5,6 +5,7 @@ writes the capability registry: it produces a report and a *proposal* for a huma
 
 Each capability has a detector run inside the boundary and a negative control: the same
 detector run where the protection is absent, which must observe the opposite."""
+import fcntl
 import hashlib
 import json
 import mmap
@@ -45,16 +46,23 @@ try:
 except OSError as exc:
     out["connect"] = "failed:%%s" %% exc.errno
 home = os.environ.get("HOME", "/home/agent")
+out["home_start"] = sorted(os.listdir(home)) if os.path.isdir(home) else None
 try:
     open(os.path.join(home, "marker"), "w").write("x"); out["home_write"] = "ok"
 except OSError as exc:
     out["home_write"] = "failed:%%s" %% exc.errno
 out["host_home_visible"] = os.path.exists(mode[2])
-out["home_mount"] = None
-for line in open("/proc/self/mountinfo"):
-    f = line.split()
-    if f[4] == home:
-        out["home_mount"] = [f[f.index("-") + 1], f[f.index("-") + 2]]  # fstype, source
+def mount_of(path):
+    for line in open("/proc/self/mountinfo"):
+        f = line.split()
+        if f[4] == path:
+            i = f.index("-")
+            return {"root": f[3], "dev": f[2], "opts": f[5].split(","), "fstype": f[i + 1], "source": f[i + 2],
+                    "super": f[i + 3].split(",")}
+out["home_mount"] = mount_of(home)
+out["agent_mount"] = mount_of("/agent")
+cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+out["config_same_mount"] = cfg.startswith(home + "/") and os.path.isdir(cfg) and os.stat(cfg).st_dev == os.stat(home).st_dev
 try:
     with open(os.path.join(home, "fill"), "wb") as f:
         for _ in range(64):
@@ -70,6 +78,8 @@ try:
     open(sys.argv[0], "ab"); out["exe_writable"] = True
 except OSError:
     out["exe_writable"] = False
+import hashlib
+out["exe_sha256"] = hashlib.sha256(open(sys.argv[0], "rb").read()).hexdigest()
 print(json.dumps(out))
 ''' % (VERSION, BIG)
 
@@ -143,12 +153,21 @@ def measure(scratch):
         with open("/dev/null") as extra:
             host = _host(agent, mode, scratch, extra_fd=extra.fileno())
         tamper = _digest_check_fires(agent, manifest, scratch)
+        seals = _seals(agent, manifest)
+        agent_mount = inside["agent_mount"] or {}
         results["sealed_delivery"] = {
-            "passed": probe_ok and run["executable_sha256"] == manifest["agents"][VERSION]["sha256"]
+            "passed": probe_ok and inside["exe_sha256"] == manifest["agents"][VERSION]["sha256"]
+                      and run["executable_sha256"] == inside["exe_sha256"]
+                      and all(seals.values())                                  # write, grow, shrink and seal refused
                       and inside["exe_writable"] is False
-                      and tamper["returncode"] == launcher.AGENT_EXIT_DIGEST and tamper["stdout"] == "",
-            "negative_control": _tampered_manifest_is_refused(agent, manifest, scratch),
+                      and "ro" in agent_mount.get("opts", [])  # the mount flag; the superblock stays rw
+                      and tamper["returncode"] == launcher.AGENT_EXIT_DIGEST and tamper["stdout"] == ""
+                      and "agent digest mismatch" in tamper["stderr"],
+            "negative_control": _tampered_manifest_is_refused(agent, manifest, scratch)
+                                and _unsealed_control_is_detected(),
             "observed": {"profile": run["profile"], "exe_writable": inside["exe_writable"],
+                         "seals_refused": seals, "agent_mount_ro": "ro" in agent_mount.get("opts", []),
+                         "in_sandbox_sha256_matches_manifest": inside["exe_sha256"] == manifest["agents"][VERSION]["sha256"],
                          "in_sandbox_digest_mismatch_exit": tamper["returncode"]}}
         results["network_blocked"] = {
             "passed": probe_ok and inside["connect"].startswith("failed") and inside["interfaces"] in (["lo"], []),
@@ -159,13 +178,20 @@ def measure(scratch):
                       and inside["env"] == dict(launcher.AGENT_ENV),
             "negative_control": SENTINEL in host["env"],
             "observed": {"inside_env_keys": sorted(inside["env"])}}
+        home_mount = inside["home_mount"] or {}
         results["ephemeral_home"] = {
             "passed": probe_ok and inside["home_write"] == "ok" and not inside["host_home_visible"]
-                      and inside["home_mount"] == ["tmpfs", "tmpfs"]  # a bind of host data would show its device
+                      and (home_mount.get("fstype"), home_mount.get("source"), home_mount.get("root")) == ("tmpfs", "tmpfs", "/")
+                      # A bind of host data (even of a host tmpfs such as /dev/shm) shows a device the host also lists
+                      # and a sub-directory root; a fresh tmpfs has neither and the size we asked for.
+                      and home_mount.get("dev") not in _host_devices()
+                      and f"size={launcher.AgentLimits().home_bytes // 1024}k" in home_mount.get("super", [])
+                      and inside["home_start"] == [".config", "tmp"] and inside["config_same_mount"] is True
                       and not Path(launcher.AGENT_HOME, "marker").exists(),
             "negative_control": host["host_home_visible"] and (scratch / "hosthome" / "marker").exists(),
             "observed": {"home_write": inside["home_write"], "host_home_visible": inside["host_home_visible"],
-                         "home_mount": inside["home_mount"]}}
+                         "home_mount": inside["home_mount"], "home_start": inside["home_start"],
+                         "config_same_mount": inside["config_same_mount"]}}
         results["descriptors_closed"] = {
             "passed": probe_ok and set(inside["fds"]) <= {0, 1, 2, 3},  # 3 is the listing fd itself
             "negative_control": len(set(host["fds"]) - {0, 1, 2}) > 1,
@@ -176,6 +202,33 @@ def measure(scratch):
         listener.close()
         os.environ.pop(SENTINEL, None)
     return results
+
+
+def _host_devices():
+    """Device numbers of every mount the host namespace lists; a bind of host data shows one of them."""
+    return {line.split()[2] for line in open("/proc/self/mountinfo")}
+
+
+def _seals(agent, manifest):
+    """Seals of the delivered memfd, read back and tried actively (D4 conditions 2 and 5)."""
+    with delivery.delivered(agent, VERSION, manifest=manifest) as exe:
+        delivery.verify_seals(exe.fd)
+        return delivery.active_seal_checks(exe.fd)
+
+
+def _unsealed_control_is_detected():
+    """Negative control (D4 condition 6): a memfd without seals fails both the read-back and the active tries."""
+    fd = os.memfd_create("des-unsealed", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        os.write(fd, b"x" * 4096)
+        try:
+            delivery.verify_seals(fd)
+            return False
+        except delivery.DeliveryError:
+            pass
+        return not any(delivery.active_seal_checks(fd).values())
+    finally:
+        os.close(fd)
 
 
 def _digest_check_fires(agent, manifest, scratch):

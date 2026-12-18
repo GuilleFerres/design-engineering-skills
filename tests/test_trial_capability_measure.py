@@ -39,7 +39,13 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(r["network_blocked"]["observed"]["inside_interfaces"], ["lo"])
         self.assertEqual(r["env_isolated"]["observed"]["inside_env_keys"], sorted(k for k, _ in measure.launcher.AGENT_ENV))
         self.assertEqual(r["ephemeral_home"]["observed"]["host_home_visible"], False)
-        self.assertEqual(r["ephemeral_home"]["observed"]["home_mount"], ["tmpfs", "tmpfs"])
+        home = r["ephemeral_home"]["observed"]
+        self.assertEqual((home["home_mount"]["fstype"], home["home_mount"]["source"], home["home_mount"]["root"]),
+                         ("tmpfs", "tmpfs", "/"))
+        self.assertEqual((home["home_start"], home["config_same_mount"]), ([".config", "tmp"], True))
+        sealed = r["sealed_delivery"]["observed"]
+        self.assertEqual(sealed["seals_refused"], {"write": True, "grow": True, "shrink": True, "seal": True})
+        self.assertTrue(sealed["agent_mount_ro"] and sealed["in_sandbox_sha256_matches_manifest"])
         self.assertEqual(r["sealed_delivery"]["observed"]["in_sandbox_digest_mismatch_exit"], measure.launcher.AGENT_EXIT_DIGEST)
         self.assertIn("does not validate real agent execution", self.report["disclaimer"])
         self.assertEqual(r["resource_limits"]["observed"]["not_enforced"], ["processes"])

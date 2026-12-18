@@ -438,10 +438,22 @@ class SeparationTests(unittest.TestCase):
             self.assertLessEqual(attrs, allowed[module], module)
 
     def test_runner_has_no_alternative_execution_path(self):
+        # D3: a closed whitelist, so a new import or alias cannot slip in unnoticed.
         runner = SCRIPTS / "claude_trials.py"
         tree = ast.parse(runner.read_text())
-        forbidden_modules = {"pty", "ctypes", "multiprocessing", "asyncio", "pexpect"}
-        self.assertFalse(self.imports(runner) & forbidden_modules)
+        self.assertEqual(self.imports(runner), {
+            "argparse", "io", "json", "os", "re", "shutil", "stat", "subprocess", "sys", "tarfile", "tempfile",
+            "time", "uuid", "pathlib", "acceptance", "skills", "trial_bwrap_agent_delivery",
+            "trial_bwrap_launcher", "trial_resources", "trial_storage", "importlib.util"})
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:  # no aliasing of the process-starting modules
+                    if alias.name in ("os", "subprocess", "shutil", "trial_resources"):
+                        self.assertIsNone(alias.asname, alias.name)
+            if isinstance(node, ast.ImportFrom) and node.module in ("os", "posix", "subprocess", "shutil", "trial_resources"):
+                self.fail("from-import of a process-starting module: " + node.module)
+            if isinstance(node, ast.Name):
+                self.assertNotIn(node.id, {"posix", "eval", "exec", "compile", "getattr", "setattr", "globals", "vars"}, node.id)
         enclosing = {}
         for function in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
             for node in ast.walk(function):
@@ -451,12 +463,32 @@ class SeparationTests(unittest.TestCase):
                 base = node.func.value.id if isinstance(node.func.value, ast.Name) else None
                 call = f"{base}.{node.func.attr}"
                 if base == "os":
-                    self.assertFalse(node.func.attr.startswith(("exec", "spawn", "popen", "system", "posix_spawn")), call)
+                    self.assertFalse(node.func.attr.startswith(("exec", "spawn", "popen", "system", "posix_spawn", "fork")), call)
                 if base == "subprocess":
                     # Only the git helper may start a process; the agent never goes through it.
                     self.assertEqual(enclosing.get(id(node)), "git", call)
                 if base == "trial_resources":
-                    self.assertNotIn(node.func.attr, {"run_group", "supervise"}, call)
+                    self.assertIn(node.func.attr, {"sigterm_as_interrupt", "native_verified", "turn_status"}, call)
+
+    def test_the_static_check_catches_known_bypasses(self):
+        # Negative controls for the check above: each mutant must be seen.
+        for mutant in ("import subprocess as sp\nsp.run(['x'])", "from os import execv", "import posix\nposix.system('x')",
+                       "import trial_resources\ntrial_resources.run_group", "getattr(os, 'system')('x')"):
+            with self.subTest(mutant=mutant):
+                tree = ast.parse(mutant)
+                hit = False
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import) and any(a.asname for a in node.names):
+                        hit = True
+                    if isinstance(node, ast.ImportFrom) and node.module in ("os", "posix", "subprocess", "shutil", "trial_resources"):
+                        hit = True
+                    if isinstance(node, ast.Name) and node.id in {"posix", "getattr"}:
+                        hit = True
+                    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                            and node.value.id == "trial_resources" \
+                            and node.attr not in {"sigterm_as_interrupt", "native_verified", "turn_status"}:
+                        hit = True
+                self.assertTrue(hit)
 
     def test_importing_the_runner_loads_no_experimental_module(self):
         # 9b.6 verifier F4: transitive, not only direct imports. After B01.5 the runner

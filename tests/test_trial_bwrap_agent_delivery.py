@@ -285,6 +285,24 @@ class ProvenanceAndLockTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launcher.agent(fixture=fx, executable=exe, preflight="version")
 
+    def test_a_retired_executable_cannot_launch_even_with_a_built_boundary(self):
+        syn = Synthetic(self)
+        with tempfile.TemporaryDirectory() as tmp, \
+                launcher.synthetic_fixture(Path(tmp) / "fx", {"a.txt": b"x"}) as fx:
+            with delivered(syn) as exe:
+                boundary = launcher.agent(fixture=fx, executable=exe, preflight="version")
+                boundary.pass_fds()
+            with self.assertRaises(ValueError):
+                boundary.pass_fds()
+            with self.assertRaises(ValueError):
+                launcher.run_preflight(boundary)
+
+    def test_the_lock_path_does_not_depend_on_tmpdir(self):
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": "/nonexistent-tmp"}):
+            first = delivery._lock_path()
+        self.assertEqual(first, delivery._lock_path())
+        self.assertNotIn("nonexistent-tmp", str(first))
+
     def test_only_one_agent_across_processes(self):
         syn = Synthetic(self)
         holder = subprocess.Popen(
@@ -295,7 +313,8 @@ class ProvenanceAndLockTests(unittest.TestCase):
              "with d.delivered(%r, %r, manifest=m):\n"
              "    print('held', flush=True); sys.stdin.readline()\n"
              % (str(SCRIPTS), syn.manifest, str(syn.path), syn.version)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            env=dict(os.environ, TMPDIR=tempfile.mkdtemp(prefix="des-other-tmp-")))  # another TMPDIR
         self.addCleanup(holder.wait)
         self.addCleanup(holder.stdin.close)
         self.assertEqual(holder.stdout.readline().strip(), "held")

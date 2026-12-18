@@ -18,7 +18,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import tempfile
 import threading
 
 import trial_bwrap_launcher as launcher
@@ -121,9 +120,21 @@ def _entry(manifest, version):
     return manifest["agents"][version]
 
 
+def _lock_path():
+    """One fixed per-user location, never derived from TMPDIR (which a caller controls)."""
+    runtime = Path(f"/run/user/{os.getuid()}")
+    try:
+        info = runtime.stat()
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o077 == 0:
+            return runtime / "des-agent-delivery.lock"
+    except OSError:
+        pass
+    return Path("/tmp") / f"des-agent-delivery-{os.getuid()}.lock"
+
+
 def _process_lock():
     """An advisory flock shared by every runner process of this user (one agent at a time)."""
-    path = Path(tempfile.gettempdir()) / f"des-agent-delivery-{os.getuid()}.lock"
+    path = _lock_path()
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     except OSError:

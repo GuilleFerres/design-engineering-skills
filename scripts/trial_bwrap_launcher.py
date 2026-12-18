@@ -847,8 +847,11 @@ class AgentBoundary:
 
     def pass_fds(self):
         """Descriptors the launch must pass; refuses unsealed memfds and rewinds the offsets."""
+        executable = self.spec.executable
+        if _LIVE_EXECUTABLES.get(id(executable)) is not executable:
+            raise ValueError("The agent executable is no longer delivered")
         _check_sealed(self.spec.fixture)
-        _check_agent_sealed(self.spec.executable.fd)
+        _check_agent_sealed(executable.fd)
         os.lseek(self.spec.executable.fd, 0, os.SEEK_SET)  # Bubblewrap reads --file from here
         return self.descriptors() + (seccomp.rewind(),)
 
@@ -922,9 +925,9 @@ def run_argv(argv, pass_fds, limits):
     timed_out = truncated = False
     deadline = time.monotonic() + limits.timeout_s
     selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ, out)
-    selector.register(process.stderr, selectors.EVENT_READ, err)
     try:
+        selector.register(process.stdout, selectors.EVENT_READ, out)
+        selector.register(process.stderr, selectors.EVENT_READ, err)
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:

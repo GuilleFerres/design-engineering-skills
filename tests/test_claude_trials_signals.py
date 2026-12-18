@@ -56,6 +56,13 @@ def recording(self, args, *a, **k):
     spawned.append(args[0] if isinstance(args, (list, tuple)) else args)
     original(self, args, *a, **k)
 subprocess.Popen.__init__ = recording
+import os
+for name in ("system", "fork", "posix_spawn", "execv", "execve", "execvp", "popen"):
+    original_os = getattr(os, name)
+    def hook(*a, _name=name, _orig=original_os, **k):
+        spawned.append("os." + _name)
+        return _orig(*a, **k)
+    setattr(os, name, hook)
 import atexit
 atexit.register(lambda: print("SPAWNED " + json.dumps(spawned), file=sys.stderr))
 import claude_trials

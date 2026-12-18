@@ -38,12 +38,6 @@ class TrialTests(unittest.TestCase):
             with self.assertRaises(skills.Invalid):
                 t.extract_fixture(archive({".claude/settings.json": b"{}"}), Path(tmp))
 
-    def test_no_write_tools(self):
-        cmd = t.command("claude", "model", 12, 1)
-        self.assertEqual(cmd[cmd.index("--tools") + 1], "Skill,Read,Glob,Grep")
-        self.assertIn("--strict-mcp-config", cmd)
-        self.assertNotIn("--dangerously-skip-permissions", cmd)
-
     def test_extract_observed_calls_not_text(self):
         raw = b'{"type":"assistant","message":{"content":[{"type":"text","text":"I used ui-review"},{"type":"tool_use","name":"Read","input":{"file_path":"a.md"},"id":"1"}]}}\n'
         obs = t.observations(raw)
@@ -68,20 +62,15 @@ class TrialTests(unittest.TestCase):
     def test_turn_flag_preferred(self):
         help_text = "\n".join("  " + f + " <value>" for f in (*t.FLAGS, "--max-turns"))
         self.assertEqual(t.turn_mode(help_text), "flag")
-        cmd = t.command("claude", "model", 12, 1)
-        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "12")
-        env = t.child_environment({t.TURN_ENV: "99"}, Path("/tmp/config"), 12, "flag")
-        self.assertNotIn(t.TURN_ENV, env)
 
     def test_turn_environment_fallback(self):
         help_text = "\n".join("  " + f + " <value>" for f in t.FLAGS)
         self.assertEqual(t.turn_mode(help_text), "environment")
-        self.assertNotIn("--max-turns", t.command("claude", "model", 12, 1, turn_flag=False))
-        base = {t.TURN_ENV: "99", "CLAUDE_CONFIG_DIR": "/personal"}
-        env = t.child_environment(base, Path("/tmp/config"), 12, "environment")
-        self.assertEqual(env[t.TURN_ENV], "12")
-        self.assertEqual(env["CLAUDE_CONFIG_DIR"], "/tmp/config")
-        self.assertEqual(base[t.TURN_ENV], "99")
+
+    def test_runner_has_no_builder_of_a_host_agent_command(self):
+        # D3: nothing in the runner can build an unconfined agent argv or environment.
+        for name in ("command", "child_environment"):
+            self.assertFalse(hasattr(t, name), name)
 
     def test_missing_required_flag_blocks(self):
         help_text = "\n".join("  " + f for f in t.FLAGS if f != "--strict-mcp-config")

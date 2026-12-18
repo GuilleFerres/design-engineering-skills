@@ -130,17 +130,6 @@ def prepare(case, catalog, policy=None, routing=None, evidence=None):
     return run, meta
 
 
-def command(executable, model, turns, budget, turn_flag=True):
-    argv = [executable, "--print", "--output-format", "stream-json", "--verbose",
-            "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-            "--tools", TOOLS, "--disallowedTools", "mcp__*", "--permission-mode", "dontAsk",
-            "--no-session-persistence", "--no-chrome", "--settings", json.dumps(SETTINGS),
-            "--max-budget-usd", str(budget), "--model", model]
-    if turn_flag:
-        argv.extend(["--max-turns", str(turns)])
-    return argv
-
-
 def supports_flag(help_text, flag):
     return re.search(r"(?m)^\s*(?:-[A-Za-z],\s*)?" + re.escape(flag) + r"(?=[\s,=]|$)", help_text) is not None
 
@@ -211,16 +200,6 @@ def config_directory(value, run):
         skills.require(not (path / name).exists() and not (path / name).is_symlink(), "Configuración de prueba contiene extensiones o instrucciones: " + name)
     validate_plugin_store(path)
     return path
-
-
-def child_environment(base, config, turns, mode):
-    env = dict(base)
-    env.pop(TURN_ENV, None)
-    env.update({"CLAUDE_CONFIG_DIR": str(config), "DISABLE_TELEMETRY": "1",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-    if mode == "environment":
-        env[TURN_ENV] = str(turns)
-    return env
 
 
 def observations(raw):
@@ -414,9 +393,9 @@ def main():
             p.add_argument("--config-dir", type=Path, help="No admitido: HOME y la configuración son efímeros dentro del sandbox (D5)")
             p.add_argument("--max-turns", type=int, default=12)
             p.add_argument("--strict-turn-limit", action="store_true",
-                           help="Bloquea si no hay límite nativo acreditado")
+                           help="Solo se registra en la evidencia: no se lanzan tareas (D7)")
             p.add_argument("--max-tool-calls", type=int,
-                           help="Supervisor POSIX: detener al observar este número de llamadas")
+                           help="Solo se registra en la evidencia: no se lanzan tareas (D7)")
             p.add_argument("--budget", type=float, default=1.0)
             p.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()

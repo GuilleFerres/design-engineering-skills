@@ -1,9 +1,12 @@
-"""Real-signal tests for the real runner (I11), against a synthetic agent.
+"""Real-signal tests for the real runner through the production boundary (I11, B01.5.3).
 
-The runner selects the agent with shutil.which("claude"); each test puts a
-synthetic `claude` first in PATH. It prints a marker, forks a descendant that
-ignores SIGINT/SIGTERM and sleeps. Claude is never executed.
+The runner now launches the agent only inside the production boundary and only for
+the closed --help/--version preflight (D3, D7, D8). Each test installs a synthetic
+agent as `versions/9.9.9` behind a `claude` symlink in PATH and replaces the
+manifest in the runner's own process with one that pins that synthetic file.
+Claude is never executed.
 """
+import hashlib
 import json
 import os
 import re
@@ -24,58 +27,39 @@ import skills
 import trial_storage
 
 CASE = "UI-REVIEW-POS"
-MARKER = '{"type":"system","subtype":"init","marker":"synthetic-agent"}'
+VERSION = "9.9.9"
 
-AGENT = r'''#!{python}
-import os, signal, sys, time
-scratch = os.environ["DES_SIGNAL_SCRATCH"]
-
-def publish(name, value):
-    tmp = os.path.join(scratch, name + ".tmp")
-    with open(tmp, "w") as f:
-        f.write(str(value))
-    os.rename(tmp, os.path.join(scratch, name))
-
+AGENT = r'''#!/usr/bin/python3
+import sys, time
 if "--help" in sys.argv:
-    if os.environ.get("DES_SIGNAL_HANG_HELP"):
-        publish("help.pid", os.getpid())
+    if {hang!r}:
         time.sleep(600)
     print("\n".join("  " + f + " <value>" for f in {flags}))
     sys.exit(0)
-if "--version" in sys.argv:
-    print("0.0.0-synthetic")
-    sys.exit(0)
-sys.stdin.buffer.read()
-pid = os.fork()
-if pid == 0:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    null = os.open(os.devnull, os.O_RDWR)
-    for fd in (0, 1, 2):
-        os.dup2(null, fd)
-    publish("descendant.pid", os.getpid())
-    time.sleep(600)
-    os._exit(0)
-while not os.path.exists(os.path.join(scratch, "descendant.pid")):
-    time.sleep(0.01)
-publish("child.pid", os.getpid())
-sys.stdout.write({marker!r} + "\n")
-sys.stdout.flush()
-publish("ready", 1)
-time.sleep(600)
+print("9.9.9 (synthetic)")
 '''
 
-# Storage policy rejects /tmp roots; the wrapper only redirects the root.
-# Disabling the handler is the negative control, never a runner option.
+# Storage policy rejects /tmp roots; the wrapper only redirects the root and pins the
+# synthetic agent in the manifest. Disabling the handler is the negative control.
 WRAPPER = r'''
-import contextlib, sys
+import contextlib, json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, {scripts!r})
-import trial_resources, trial_storage
+import trial_resources, trial_storage, trial_bwrap_agent_delivery as delivery
 trial_storage.configured_root = lambda value=None: Path(value)
+delivery.load_manifest = lambda path=None: {manifest!r}
 if not {handler!r}:
     trial_resources.sigterm_as_interrupt = contextlib.nullcontext
+spawned = []
+original = subprocess.Popen.__init__
+def recording(self, args, *a, **k):
+    spawned.append(args[0] if isinstance(args, (list, tuple)) else args)
+    original(self, args, *a, **k)
+subprocess.Popen.__init__ = recording
+import atexit
+atexit.register(lambda: print("SPAWNED " + json.dumps(spawned), file=sys.stderr))
 import claude_trials
+claude_trials.PREFLIGHT_ENABLED = {enabled!r}
 sys.argv = ["claude_trials.py"] + {argv!r}
 raise SystemExit(claude_trials.main())
 '''
@@ -87,22 +71,39 @@ def exited(fd, timeout):
     return bool(poller.poll(timeout * 1000))
 
 
+def descendants(root):
+    """Every live descendant of pid, by walking /proc parent links."""
+    parents = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                parents[int(name)] = int(Path(f"/proc/{name}/stat").read_text().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
+    found, frontier = set(), {root}
+    while frontier:
+        frontier = {pid for pid, parent in parents.items() if parent in frontier} - found
+        found |= frontier
+    return found
+
+
+def cmdline(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return b""
+
+
 @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "Linux pidfd required")
-class RunnerSignalTests(unittest.TestCase):
+class RunnerBoundarySignalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="des-signal-")
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
-        self.scratch = base / "scratch"
-        self.bin = base / "bin"
-        self.work = base / "work"
-        for path in (self.scratch, self.bin, self.work):
+        self.bin, self.work, self.versions = base / "bin", base / "work", base / "versions"
+        for path in (self.bin, self.work, self.versions):
             path.mkdir(mode=0o700)
         self.store = base / "store"
-        agent = self.bin / "claude"
-        agent.write_text(AGENT.format(python=sys.executable, flags=repr(t.FLAGS + ("--max-turns",)),
-                                      marker=MARKER))
-        agent.chmod(0o700)
         self.pidfds = {}
 
     def tearDown(self):
@@ -110,116 +111,148 @@ class RunnerSignalTests(unittest.TestCase):
             if not exited(fd, 0):
                 signal.pidfd_send_signal(fd, signal.SIGKILL)
             os.close(fd)
+        self.pidfds = {}
 
-    def wait_for(self, proc, name, timeout=120):
+    def install(self, hang):
+        text = AGENT.format(flags=repr(t.FLAGS + ("--max-turns",)), hang=hang)
+        agent = self.versions / VERSION
+        agent.write_text(text)
+        agent.chmod(0o755)
+        (self.bin / "claude").symlink_to(agent)
+        data = text.encode()
+        return {"schema_version": 1, "agents": {VERSION: {
+            "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "dependencies": {}}}}
+
+    def wait_for_agent(self, proc, argument, timeout=60):
         end = time.monotonic() + timeout
-        while not (self.scratch / name).exists():
+        while time.monotonic() < end:
             if proc.poll() is not None:
                 out, err = proc.communicate()
                 self.fail(f"runner exited early ({proc.returncode}): {out}\n{err}")
-            self.assertLess(time.monotonic(), end, "synthetic agent never became ready")
+            live = {pid for pid in descendants(proc.pid) if b"/agent/claude\0" + argument in cmdline(pid)}
+            if live:
+                return descendants(proc.pid)
             time.sleep(0.02)
+        self.fail("the synthetic agent never ran inside the boundary")
 
-    def pin(self, name):
-        pid = int((self.scratch / name).read_text())
-        self.pidfds[name] = os.pidfd_open(pid)
-
-    def scenario(self, deliver, max_calls=None, handler=True, hang_help=False):
+    def scenario(self, deliver, handler=True, hang=True):
+        manifest = self.install(hang)
         env = {k: v for k, v in os.environ.items()
                if k not in ("CLAUDECODE", "CLAUDE_CONFIG_DIR", trial_storage.ENV)}
-        env.update(PATH=str(self.bin) + os.pathsep + env.get("PATH", ""), TMPDIR=str(self.work),
-                   DES_SIGNAL_SCRATCH=str(self.scratch))
-        if hang_help:
-            env["DES_SIGNAL_HANG_HELP"] = "1"
+        env.update(PATH=str(self.bin) + os.pathsep + env.get("PATH", ""), TMPDIR=str(self.work))
         argv = ["run", "--case", CASE, "--storage-dir", str(self.store), "--model", "synthetic",
                 "--environment", "synthetic-signal-test", "--confirm-isolation", "--timeout", "300"]
-        if max_calls is not None:
-            argv += ["--max-tool-calls", str(max_calls)]
-        code = WRAPPER.format(scripts=str(SCRIPTS), handler=handler, argv=argv)
+        code = WRAPPER.format(scripts=str(SCRIPTS), handler=handler, argv=argv, manifest=manifest, enabled=True)
         proc = subprocess.Popen([sys.executable, "-c", code], cwd=self.work, env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         try:
-            if hang_help:
-                self.wait_for(proc, "help.pid")
-                self.pin("help.pid")
+            if deliver is None:
+                out, err = proc.communicate(timeout=180)
+                gone = {}
             else:
-                self.wait_for(proc, "ready")
-                self.pin("child.pid")
-                self.pin("descendant.pid")
-            if deliver == "sigterm":
-                os.kill(proc.pid, signal.SIGTERM)  # Like a service manager: runner only.
-            else:
-                os.killpg(proc.pid, signal.SIGINT)  # Like Ctrl+C: the runner's group.
-            proc.wait(timeout=120)
+                tree = self.wait_for_agent(proc, b"--help")
+                for pid in tree:
+                    self.pidfds[pid] = os.pidfd_open(pid)
+                if deliver == "sigterm":
+                    os.kill(proc.pid, signal.SIGTERM)  # Like a service manager: runner only.
+                else:
+                    os.killpg(proc.pid, signal.SIGINT)  # Like Ctrl+C: the runner's group.
+                proc.wait(timeout=120)
+                gone = {pid: exited(fd, 5) for pid, fd in self.pidfds.items()}
+                out, err = proc.communicate(timeout=30)
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
-        # Measure before cleanup; an orphan may still hold the runner's pipes.
-        gone = {name: exited(fd, 5) for name, fd in self.pidfds.items()}
-        self.tearDown()
-        self.pidfds = {}
-        out, err = proc.communicate(timeout=30)
         trial = Path(re.search(r"(?m)^Ensayo: (.+)$", out).group(1))
         stages = [doc["stage"] for doc in trial_storage.history(trial)[0]]
         evidence = trial / "evidence"
-        execution = skills.read_json(evidence / "execution.json") if (evidence / "execution.json").exists() else None
-        results = skills.read_json(evidence / "results.json") if (evidence / "results.json").exists() else None
-        stdout = (evidence / "stdout.jsonl").read_text() if (evidence / "stdout.jsonl").exists() else ""
+        read = lambda name: skills.read_json(evidence / name) if (evidence / name).exists() else None
+        spawned = json.loads(re.search(r"(?m)^SPAWNED (.+)$", err).group(1)) if "SPAWNED" in err else None
         return {"rc": proc.returncode, "out": out, "err": err, "gone": gone, "stages": stages,
-                "execution": execution, "results": results, "stdout": stdout}
+                "execution": read("execution.json"), "preflight": read("preflight.json"),
+                "results": read("results.json"), "spawned": spawned}
 
-    def assert_orderly(self, r, reason, max_calls=None):
-        context = json.dumps({k: r[k] for k in ("rc", "err", "gone", "stages")}, ensure_ascii=False)
-        self.assertEqual(r["rc"], 1, context)
-        self.assertIn("Estado de ejecución: blocked", r["out"], context)
-        self.assertEqual(r["gone"], {"child.pid": True, "descendant.pid": True}, context)
-        self.assertEqual(r["stages"], ["allocated", "prepared", "blocked"], context)
-        self.assertEqual(r["execution"]["status"], "blocked")
-        self.assertEqual(r["execution"]["reason"], reason)
-        if max_calls is None:
-            self.assertIsNone(r["execution"]["returncode"])  # Interrupted before any exit status.
-        else:
-            self.assertEqual(r["execution"]["resources"]["supervisor"]["stop_reason"], "interrupted")
-        self.assertEqual(r["results"]["runs"][0]["status"], "blocked")
-        self.assertEqual(r["stdout"], MARKER + "\n")  # Partial evidence preserved.
+    def context(self, r):
+        return json.dumps({k: r[k] for k in ("rc", "err", "gone", "stages")}, ensure_ascii=False, default=str)
 
-    def test_sigterm_without_max_calls(self):
-        self.assert_orderly(self.scenario("sigterm"), "Interrumpido por el operador")
-
-    def test_sigint_group_without_max_calls(self):
-        self.assert_orderly(self.scenario("sigint"), "Interrumpido por el operador")
-
-    def test_sigterm_with_max_calls(self):
-        self.assert_orderly(self.scenario("sigterm", max_calls=5), "Supervisor: interrupted", 5)
-
-    def test_sigint_group_with_max_calls(self):
-        self.assert_orderly(self.scenario("sigint", max_calls=5), "Supervisor: interrupted", 5)
-
-    def test_sigterm_during_preflight_checkpoints_incomplete(self):
-        r = self.scenario("sigterm", hang_help=True)
-        context = json.dumps({k: r[k] for k in ("rc", "err", "gone", "stages")}, ensure_ascii=False)
+    def assert_interrupted(self, r):
         # The interruption escapes execute(); main seals "incomplete" and re-raises.
-        self.assertEqual(r["stages"], ["allocated", "prepared", "incomplete"], context)
-        self.assertEqual(r["rc"], -signal.SIGINT, context)  # Unhandled KeyboardInterrupt.
-        self.assertIn("KeyboardInterrupt", r["err"], context)
-        self.assertEqual(r["gone"], {"help.pid": True}, context)
+        self.assertEqual(r["stages"], ["allocated", "prepared", "incomplete"], self.context(r))
+        self.assertEqual(r["rc"], -signal.SIGINT, self.context(r))  # Unhandled KeyboardInterrupt.
+        self.assertIn("KeyboardInterrupt", r["err"], self.context(r))
+        self.assertTrue(r["gone"] and all(r["gone"].values()), self.context(r))  # bwrap, init and agent
         self.assertIsNone(r["execution"])
 
-    def assert_crash(self, r):
-        context = json.dumps({k: r[k] for k in ("rc", "err", "gone", "stages")}, ensure_ascii=False)
-        self.assertEqual(r["rc"], -signal.SIGTERM, context)
-        self.assertEqual(r["stages"], ["allocated", "prepared"], context)
-        self.assertIsNone(r["execution"])
-        self.assertIsNone(r["results"])
-        # Killed without cleanup: the agent tree is orphaned, not stopped.
-        self.assertEqual(r["gone"], {"child.pid": False, "descendant.pid": False}, context)
+    def test_sigterm_during_boundary_preflight(self):
+        self.assert_interrupted(self.scenario("sigterm"))
 
-    def test_negative_control_default_sigterm_without_max_calls(self):
-        self.assert_crash(self.scenario("sigterm", handler=False))
+    def test_sigint_group_during_boundary_preflight(self):
+        self.assert_interrupted(self.scenario("sigint"))
 
-    def test_negative_control_default_sigterm_with_max_calls(self):
-        self.assert_crash(self.scenario("sigterm", max_calls=5, handler=False))
+    def test_negative_control_default_sigterm_cannot_leave_the_sandbox_running(self):
+        # Without the handler the runner dies at once (no cleanup); --die-with-parent
+        # must still take the sandbox down, so nothing keeps running unattended.
+        r = self.scenario("sigterm", handler=False)
+        self.assertEqual(r["rc"], -signal.SIGTERM, self.context(r))
+        self.assertEqual(r["stages"], ["allocated", "prepared"], self.context(r))
+        self.assertTrue(r["gone"] and all(r["gone"].values()), self.context(r))
+
+    def test_full_run_is_blocked_by_code_after_the_boundary_preflight(self):
+        r = self.scenario(None, hang=False)
+        self.assertEqual(r["rc"], 1, self.context(r))
+        self.assertIn("Estado de ejecución: blocked", r["out"])
+        self.assertEqual(r["stages"], ["allocated", "prepared", "blocked"])
+        self.assertEqual(r["execution"]["status"], "blocked")
+        self.assertEqual(r["execution"]["reason"], t.TASKS_DISABLED)
+        self.assertIsNone(r["execution"]["returncode"])
+        self.assertEqual(r["execution"]["argv"], [])
+        self.assertEqual(r["preflight"]["agent_version"], "9.9.9 (synthetic)")
+        for name in ("help", "version"):
+            ran = r["preflight"]["boundary"][name]
+            self.assertEqual((ran["profile"], ran["returncode"]), ("agent:preflight", 0))
+            self.assertEqual(ran["limits_not_enforced"], ["processes"])
+        # D3 (dynamic): the only processes the runner started are git and Bubblewrap.
+        kinds = {Path(arg).name for arg in r["spawned"]}
+        self.assertLessEqual(kinds, {"git", "bwrap"}, r["spawned"])
+        self.assertNotIn(str(self.bin / "claude"), r["spawned"])
+        self.assertEqual(r["results"]["runs"][0]["status"], "blocked")
+
+    def test_nothing_starts_until_the_preflight_is_authorized(self):
+        # The shipped default: even --help/--version of a pinned agent stay off (D8).
+        manifest = self.install(False)
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get("PATH", ""), TMPDIR=str(self.work))
+        env.pop("CLAUDECODE", None)
+        argv = ["run", "--case", CASE, "--storage-dir", str(self.store), "--model", "synthetic",
+                "--environment", "synthetic", "--confirm-isolation"]
+        code = WRAPPER.format(scripts=str(SCRIPTS), handler=True, argv=argv, manifest=manifest, enabled=False)
+        done = subprocess.run([sys.executable, "-c", code], cwd=self.work, env=env, text=True,
+                              capture_output=True, timeout=180)
+        trial = Path(re.search(r"(?m)^Ensayo: (.+)$", done.stdout).group(1))
+        execution = skills.read_json(trial / "evidence/execution.json")
+        self.assertEqual((execution["status"], execution["reason"]),
+                         ("blocked", "Frontera: " + t.PREFLIGHT_NOT_AUTHORIZED))
+        spawned = json.loads(re.search(r"(?m)^SPAWNED (.+)$", done.stderr).group(1))
+        self.assertEqual({Path(a).name for a in spawned}, {"git"})
+        self.assertFalse(t.PREFLIGHT_ENABLED)
+
+    def test_a_version_missing_from_the_manifest_blocks_before_any_launch(self):
+        # The synthetic file is installed but the manifest pins another hash.
+        manifest = self.install(False)
+        manifest["agents"][VERSION]["sha256"] = "0" * 64
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get("PATH", ""), TMPDIR=str(self.work))
+        env.pop("CLAUDECODE", None)
+        argv = ["run", "--case", CASE, "--storage-dir", str(self.store), "--model", "synthetic",
+                "--environment", "synthetic", "--confirm-isolation"]
+        code = WRAPPER.format(scripts=str(SCRIPTS), handler=True, argv=argv, manifest=manifest, enabled=True)
+        done = subprocess.run([sys.executable, "-c", code], cwd=self.work, env=env, text=True,
+                              capture_output=True, timeout=180)
+        trial = Path(re.search(r"(?m)^Ensayo: (.+)$", done.stdout).group(1))
+        execution = skills.read_json(trial / "evidence/execution.json")
+        self.assertEqual(execution["status"], "blocked")
+        self.assertIn("Frontera:", execution["reason"])
+        spawned = json.loads(re.search(r"(?m)^SPAWNED (.+)$", done.stderr).group(1))
+        self.assertEqual({Path(a).name for a in spawned}, {"git"})  # Bubblewrap never started
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Prepare isolated Atlas trials and capture Claude Code evidence (stdlib only)."""
+"""Prepare isolated Atlas trials; run only the boundary preflight of Claude Code (stdlib only).
+
+`run` starts the agent solely through the production boundary and solely for the closed
+--help/--version preflight (RUNNER-BOUNDARY.md). Tasks are never launched (D1, D2, D7), so
+every run ends blocked after sealing the preflight evidence.
+"""
 import argparse
 import io
 import json
@@ -17,6 +22,8 @@ from pathlib import Path, PurePosixPath
 
 import acceptance
 import skills
+import trial_bwrap_agent_delivery as agent_delivery
+import trial_bwrap_launcher as launcher
 import trial_resources
 import trial_storage
 import importlib.util
@@ -268,6 +275,36 @@ def draft(case, meta, model, version, environment, session, status, reason=None)
     return {"schema_version": 1, "runs": [row]}
 
 
+# D8: the real preflight needs the capability gate (B01.5.4) and the user's express go-ahead.
+# Until then no agent starts, not even for --help/--version. Only tests flip this.
+PREFLIGHT_ENABLED = False
+PREFLIGHT_NOT_AUTHORIZED = ("Preflight del agente no autorizado todavía (D8): falta la puerta de capacidades "
+                            "(B01.5.4) y la confirmación expresa del usuario; no se ha lanzado ningún agente")
+TASKS_DISABLED = ("Ejecución de tareas no disponible: sin red ni credenciales (D1, D2) y sin "
+                  "capacidades verificadas (D7); solo se ejecuta el preflight dentro de la frontera")
+
+
+def agent_version(executable):
+    """The version is the real file name (versions/<N.N.N>); the manifest pins it."""
+    name = Path(os.path.realpath(executable)).name
+    skills.require(re.fullmatch(r"\d+\.\d+\.\d+", name), "Versión del agente no determinable desde la ruta real")
+    return name
+
+
+def boundary_preflight(executable, version):
+    """--help and --version inside the production boundary: closed argv, no model, no network,
+    synthetic fixture and ephemeral HOME. Each run delivers its own sealed copy."""
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="des-preflight-") as scratch:
+        for name in ("help", "version"):
+            with agent_delivery.delivered(executable, version) as exe, \
+                    launcher.synthetic_fixture(Path(scratch) / name, {"README.txt": b"synthetic fixture\n"}) as fixture:
+                boundary = launcher.agent(fixture=fixture, executable=exe, preflight=name)
+                results[name] = {**launcher.run_preflight(boundary), "profile": boundary.profile,
+                                 "digest": boundary.digest(), "executable_sha256": exe.sha256}
+    return results
+
+
 def execute(run, meta, case, args, evidence=None):
     executable = shutil.which("claude")
     skills.require(executable, "Claude Code no disponible en PATH")
@@ -279,55 +316,45 @@ def execute(run, meta, case, args, evidence=None):
         skills.require(not trial_storage.overlaps(config_path, evidence.parent.parent),
                        "Configuración coincide con almacén de evidencias")
     trial_routing.verify(project, meta, trial_policy)
-    config = config_directory(args.config_dir, run)
-    # Preflight uses the same dedicated configuration, not the normal profile.
-    env = child_environment(os.environ, config, args.max_turns, "flag")
-    help_text = subprocess.check_output([executable, "--help"], cwd=project, env=env, text=True, timeout=30)
-    mode = turn_mode(help_text)
-    env = child_environment(os.environ, config, args.max_turns, mode)
-    version = subprocess.check_output([executable, "--version"], cwd=project, env=env, text=True, timeout=30).strip()
-    # Help/version may themselves create store metadata; recheck before execution.
-    validate_plugin_store(config)
-    trial_routing.verify(project, meta, trial_policy)
-    argv = command(executable, args.model, args.max_turns, args.budget, turn_flag=mode == "flag")
+    # D3/D7: the agent runs only through the production boundary and only for
+    # the closed --help/--version preflight (D8); tasks are never launched.
+    version, mode, boundary, blocked_reason = "unknown", "flag", None, None
+    try:
+        if not PREFLIGHT_ENABLED:
+            raise agent_delivery.DeliveryError(PREFLIGHT_NOT_AUTHORIZED)
+        pre = boundary_preflight(executable, agent_version(executable))
+        boundary = {name: {key: r[key] for key in ("returncode", "timed_out", "output_truncated", "profile",
+                                                  "digest", "executable_sha256", "limits_enforced",
+                                                  "limits_not_enforced")}
+                    for name, r in pre.items()}
+        if any(r["returncode"] != 0 or r["timed_out"] or r["output_truncated"] for r in pre.values()):
+            blocked_reason = "Preflight incompleto dentro de la frontera"
+        else:
+            version = pre["version"]["stdout"].strip()
+            mode = turn_mode(pre["help"]["stdout"])
+    except agent_delivery.DeliveryError as exc:
+        blocked_reason = f"Frontera: {exc}"
     strict = args.strict_turn_limit
     max_calls = args.max_tool_calls
-    blocked_reason = trial_resources.preflight_reason(strict, version, mode, max_calls)
+    blocked_reason = blocked_reason or TASKS_DISABLED
     resource_request = {"strict_turn_limit": strict, "max_tool_calls": max_calls,
                         "native_capability_verified": trial_resources.native_verified(version, mode)}
+    argv = []
     write_json(evidence / "preflight.json", {"agent_version": version, "turn_limit_mode": mode,
                "requested_max_turns": args.max_turns, "turn_limit_verified": False,
-               "config_mode": "dedicated" if args.config_dir else "fresh",
+               "config_mode": "ephemeral-in-sandbox", "boundary": boundary,
                "requested_budget_usd": args.budget, "timeout_seconds": args.timeout,
                "resource_request": resource_request, "resource_block_reason": blocked_reason,
                "policy": meta.get("policy"),
                **{k: meta[k] for k in ("routing", "instruction_context") if k in meta}})
     session = str(uuid.uuid4())
     start = time.monotonic()
-    # Never log the full child environment or authentication data.
-    status, reason, rc = "blocked", blocked_reason or "Ejecución incompleta", None
+    status, reason, rc = "blocked", blocked_reason, None
     supervision = None
     interrupted = False
-    with trial_storage.private_open(evidence / "stdout.jsonl") as stdout, \
-            trial_storage.private_open(evidence / "stderr.log") as stderr:
-        if blocked_reason is None:
-            try:
-                if max_calls is None:
-                    # Own session and group kill, so an interruption stops descendants too.
-                    rc = trial_resources.run_group(argv, project, env, case["prompt"].encode(),
-                                                   stdout, stderr, args.timeout)
-                else:
-                    rc, stop, supervision = trial_resources.supervise(
-                        argv, project, env, case["prompt"].encode(),
-                        stdout, stderr, args.timeout, max_calls)
-                    if stop is not None:
-                        interrupted, reason = True, "Supervisor: " + stop
-            except subprocess.TimeoutExpired:
-                interrupted, reason = True, "Timeout; conservar salida parcial"
-            except KeyboardInterrupt:
-                interrupted, reason = True, "Interrumpido por el operador"
-            except OSError:
-                interrupted, reason = True, "Error de ejecución; conservar salida parcial"
+    with trial_storage.private_open(evidence / "stdout.jsonl"), \
+            trial_storage.private_open(evidence / "stderr.log"):
+        pass  # No agent output exists: the task was never launched.
     obs = observations((evidence / "stdout.jsonl").read_bytes())
     final = obs["results"][-1] if len(obs["results"]) == 1 else {}
     turns = trial_resources.turn_status(args.max_turns, final.get("num_turns"))
@@ -351,7 +378,7 @@ def execute(run, meta, case, args, evidence=None):
                "duration_seconds": round(time.monotonic()-start, 3), "status": status,
                "requested_model": args.model, "agent_version": version, "reason": reason,
                "turn_limit_mode": mode, "requested_max_turns": args.max_turns,
-               "turn_limit_verified": False, "config_mode": "dedicated" if args.config_dir else "fresh",
+               "turn_limit_verified": False, "config_mode": "ephemeral-in-sandbox", "boundary": boundary,
                "resources": resources,
                "policy": meta.get("policy"),
                **{k: meta[k] for k in ("routing", "instruction_context") if k in meta}})
@@ -383,8 +410,8 @@ def main():
         if action == "run":
             p.add_argument("--model", required=True)
             p.add_argument("--environment", required=True, help="Identificador del entorno aislado revisado")
-            p.add_argument("--confirm-isolation", action="store_true", help="Confirmo usuario/VM/contenedor de prueba aislado, configuración y credenciales revisadas")
-            p.add_argument("--config-dir", type=Path, help="Directorio dedicado de configuración de prueba (no el habitual)")
+            p.add_argument("--confirm-isolation", action="store_true", help="Confirmo usuario/VM/contenedor de prueba aislado, configuración y credenciales revisadas. No sustituye la verificación técnica (D7)")
+            p.add_argument("--config-dir", type=Path, help="No admitido: HOME y la configuración son efímeros dentro del sandbox (D5)")
             p.add_argument("--max-turns", type=int, default=12)
             p.add_argument("--strict-turn-limit", action="store_true",
                            help="Bloquea si no hay límite nativo acreditado")
@@ -411,6 +438,7 @@ def _main(args):
             skills.require(args.confirm_isolation, "Confirma aislamiento antes de ejecutar")
             skills.require(0 < args.budget <= 10 and 1 <= args.max_turns <= 50 and 1 <= args.timeout <= 1800, "Límites inválidos")
             skills.require(args.model.strip() and args.environment.strip(), "Modelo y entorno requeridos")
+            skills.require(not args.config_dir, "--config-dir no se admite: HOME y configuración son efímeros dentro del sandbox (D5)")
             skills.require(args.max_tool_calls is None or 1 <= args.max_tool_calls <= 1000,
                            "Presupuesto de herramientas inválido")
         case = cases[args.case]

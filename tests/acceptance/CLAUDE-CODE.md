@@ -1,5 +1,8 @@
 # Ensayos de Claude Code — fase 8.3
 
+> **Cambio del 2026-12-18 (B01.5.3, decisiones D3 y D7).** `claude_trials.py run` ya no ejecuta tareas. Solo puede arrancar el agente dentro de la frontera de producción, solo con `--help` y `--version` (preflight), y termina siempre en estado `blocked`. Mientras no exista la puerta de capacidades (B01.5.4) y tú no lo confirmes, ni siquiera el preflight se lanza: el motivo es «Preflight del agente no autorizado todavía». No admite `--config-dir`: HOME y la configuración son efímeros dentro del sandbox. `--confirm-isolation` sigue siendo necesario, pero no sustituye la verificación técnica. Las instrucciones de ejecución de más abajo describen el flujo anterior y no se pueden seguir hasta que existan capacidades verificadas y un canal hacia la API (fases futuras). `prepare` y `list` no cambian. Detalle en `RUNNER-BOUNDARY.md`.
+
+
 ## Alcance y seguridad
 
 El CLI Python prepara una copia nueva de Atlas por ensayo usando el árbol Git congelado en cae047fb796817be32c57a34161da5ef2136faef, instala las 14 skills optimizadas con el distribuidor y excluye EXPECTED.md. No copia node_modules, configuración personal ni archivos sin seguimiento. Guarda hashes de paquetes, revisión de fuente y fixture, prompt y snapshots de archivos. No escribe en el checkout ni instala globalmente. No requiere npm para el perfil estático.

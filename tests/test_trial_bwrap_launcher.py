@@ -415,17 +415,61 @@ class SeparationTests(unittest.TestCase):
         source = runner.read_text()
         # importlib is used legitimately for the policy renderers; the module
         # name check above and below covers loading experiments through it.
-        for needle in ("trial_bwrap_experiments", "__import__", "bwrap"):
+        for needle in ("trial_bwrap_experiments", "__import__"):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, source)
 
-    def test_importing_the_runner_loads_no_bubblewrap_module(self):
-        # 9b.6 verifier F4: transitive, not only direct imports.
+    def test_runner_reaches_only_the_authorized_boundary_entries(self):
+        # D3 (B01.5, 2026-12-18): the runner may import the production launcher and the
+        # sealed delivery, and call only their authorized entries.
+        runner = SCRIPTS / "claude_trials.py"
+        self.assertEqual({name for name in self.imports(runner) if "bwrap" in name},
+                         {"trial_bwrap_agent_delivery", "trial_bwrap_launcher"})
+        tree = ast.parse(runner.read_text())
+        allowed = {"launcher": {"agent", "run_preflight", "synthetic_fixture"},
+                   "agent_delivery": {"delivered", "DeliveryError"}}
+        used = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                    and node.value.id in allowed:
+                used.setdefault(node.value.id, set()).add(node.attr)
+        self.assertEqual(set(used), set(allowed))
+        for module, attrs in used.items():
+            self.assertLessEqual(attrs, allowed[module], module)
+
+    def test_runner_has_no_alternative_execution_path(self):
+        runner = SCRIPTS / "claude_trials.py"
+        tree = ast.parse(runner.read_text())
+        forbidden_modules = {"pty", "ctypes", "multiprocessing", "asyncio", "pexpect"}
+        self.assertFalse(self.imports(runner) & forbidden_modules)
+        enclosing = {}
+        for function in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+            for node in ast.walk(function):
+                enclosing.setdefault(id(node), function.name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                base = node.func.value.id if isinstance(node.func.value, ast.Name) else None
+                call = f"{base}.{node.func.attr}"
+                if base == "os":
+                    self.assertFalse(node.func.attr.startswith(("exec", "spawn", "popen", "system", "posix_spawn")), call)
+                if base == "subprocess":
+                    # Only the git helper may start a process; the agent never goes through it.
+                    self.assertEqual(enclosing.get(id(node)), "git", call)
+                if base == "trial_resources":
+                    self.assertNotIn(node.func.attr, {"run_group", "supervise"}, call)
+
+    def test_importing_the_runner_loads_no_experimental_module(self):
+        # 9b.6 verifier F4: transitive, not only direct imports. After B01.5 the runner
+        # loads the production launcher and its helpers, never the experiments.
         code = ("import sys; sys.path.insert(0, %r); import claude_trials; "
                 "print(sorted(m for m in sys.modules if 'bwrap' in m or 'launcher' in m))") % str(SCRIPTS)
         out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
                              check=True, cwd=str(SCRIPTS.parent)).stdout
-        self.assertEqual(out.strip(), "[]")
+        loaded = set(ast.literal_eval(out.strip()))
+        self.assertNotIn("trial_bwrap_experiments", loaded)
+        self.assertLessEqual(loaded, {"trial_bwrap_agent_delivery", "trial_bwrap_launcher", "trial_bwrap_anchor",
+                                      "trial_bwrap_anchor_mount", "trial_bwrap_probe", "trial_bwrap_sealed_copy",
+                                      "trial_bwrap_seccomp", "trial_bwrap_mounts"})
 
     def test_production_module_does_not_import_experiments(self):
         self.assertNotIn("trial_bwrap_experiments", self.imports(SCRIPTS / "trial_bwrap_launcher.py"))

@@ -21,6 +21,13 @@ def call(*ids):
         {"type": "tool_use", "id": key, "name": "Read"} for key in ids]}}).encode() + b"\n"
 
 
+def preflight(help_text):
+    base = {"returncode": 0, "timed_out": False, "output_truncated": False, "profile": "agent:preflight",
+            "digest": "a" * 64, "executable_sha256": "b" * 64, "limits_enforced": [],
+            "limits_not_enforced": ["processes"]}
+    return {"help": dict(base, stdout=help_text, stderr=""), "version": dict(base, stdout="2.1.333\n", stderr="")}
+
+
 class ResourceTests(unittest.TestCase):
     def test_turn_status(self):
         for requested, reported, expected in ((12, 16, "exceeded"), (12, 12, "within_requested"),
@@ -85,8 +92,8 @@ class ResourceTests(unittest.TestCase):
             case = {"id": "TEST", "prompt": "synthetic"}
             help_text = "\n".join("  " + f + " <value>" for f in t.FLAGS)
             with patch.dict(os.environ, {}, clear=True), patch.object(t.shutil, "which", return_value="/fake/claude"), \
-                 patch.object(t, "config_directory", return_value=run / "config"), \
-                 patch.object(t.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
+                 patch.object(t, "agent_version", return_value="2.1.333"), \
+                 patch.object(t, "boundary_preflight", return_value=preflight(help_text)), \
                  patch.object(r, "run_group") as agent, patch.object(r, "supervise") as supervisor:
                 self.assertEqual(t.execute(run, meta, case, args), "blocked")
                 agent.assert_not_called()
@@ -97,7 +104,7 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(ex["resources"]["turns"]["status"], "unknown")
             self.assertEqual(skills.read_json(evidence / "results.json")["runs"][0]["status"], "blocked")
 
-    def test_runner_excess_not_hidden(self):
+    def test_runner_never_launches_tasks(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory(prefix="des-trial-") as tmp:
             run = Path(tmp)
@@ -111,16 +118,16 @@ class ResourceTests(unittest.TestCase):
                                    max_tool_calls=None)
             case = {"id": "TEST", "prompt": "synthetic", "required_checks": [], "forbidden_actions": []}
             help_text = "\n".join("  " + f + " <value>" for f in t.FLAGS)
-            def fake_run(argv, cwd, env, prompt, stdout, stderr, timeout):
-                stdout.write(b'{"type":"result","subtype":"success","is_error":false,"num_turns":16}\n')
-                return 0
             with patch.dict(os.environ, {}, clear=True), patch.object(t.shutil, "which", return_value="/fake/claude"), \
-                 patch.object(t, "config_directory", return_value=run / "config"), \
-                 patch.object(t.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
-                 patch.object(r, "run_group", side_effect=fake_run):
-                self.assertEqual(t.execute(run, meta, case, args), "executed")
+                 patch.object(t, "PREFLIGHT_ENABLED", True), patch.object(t, "agent_version", return_value="2.1.333"), \
+                 patch.object(t, "boundary_preflight", return_value=preflight(help_text)), \
+                 patch.object(r, "run_group") as agent, patch.object(r, "supervise") as supervisor:
+                # D7: tasks are never launched, so there is no excess to hide; the run stays blocked.
+                self.assertEqual(t.execute(run, meta, case, args), "blocked")
+                agent.assert_not_called()
+                supervisor.assert_not_called()
             ex = skills.read_json(evidence / "execution.json")
-            self.assertEqual(ex["resources"]["turns"]["status"], "exceeded")
+            self.assertEqual(ex["reason"], t.TASKS_DISABLED)
             self.assertFalse(ex["resources"]["eligible_for_resource_comparison"])
             self.assertFalse(ex["turn_limit_verified"])
 

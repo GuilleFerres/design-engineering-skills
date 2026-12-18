@@ -18,6 +18,13 @@ from test_claude_trials import archive
 
 
 @unittest.skipUnless(os.name == "posix", "Almacenamiento POSIX")
+def preflight(help_text):
+    base = {"returncode": 0, "timed_out": False, "output_truncated": False, "profile": "agent:preflight",
+            "digest": "a" * 64, "executable_sha256": "b" * 64, "limits_enforced": [],
+            "limits_not_enforced": ["processes"]}
+    return {"help": dict(base, stdout=help_text, stderr=""), "version": dict(base, stdout="2.1.333\n", stderr="")}
+
+
 class StorageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -278,7 +285,8 @@ class StorageTests(unittest.TestCase):
         help_text = "\n".join("  " + f + " <value>" for f in runner.FLAGS)
         with storage.locked(trial), patch.dict(os.environ, {}, clear=True), \
              patch.object(runner.shutil, "which", return_value="/fake/claude"), \
-             patch.object(runner.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
+             patch.object(runner, "agent_version", return_value="2.1.333"), \
+             patch.object(runner, "boundary_preflight", return_value=preflight(help_text)), \
              patch.object(runner.subprocess, "run") as agent:
             storage.checkpoint(trial, "prepared")
             self.assertEqual(runner.execute(workspace, meta, self.case, args, evidence), "blocked")
@@ -328,46 +336,49 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(alias.exists())
         self.assertEqual(checkpoint.read_bytes(), original)
 
-    def test_cli_run_captures_success_and_interruption(self):
+    def test_cli_run_is_blocked_by_code_and_interruption_is_sealed_incomplete(self):
         fixture = archive({"package-lock.json": b"{}"})
         help_text = "\n".join("  " + f + " <value>" for f in runner.FLAGS)
         for interrupted in (False, True):
             output = io.StringIO()
-            def fake_run(argv, cwd, env, prompt, stdout, stderr, timeout):
-                stdout.write(b'{"type":"system","subtype":"init","session_id":"synthetic"}\n')
-                if interrupted:
-                    raise KeyboardInterrupt
-                stdout.write(b'{"type":"result","subtype":"success","is_error":false,"session_id":"synthetic","num_turns":3}\n')
-                return 0
             before = set(self.root.iterdir()) if self.root.exists() else set()
             argv = ["runner", "run", "--case", self.case["id"], "--model", "synthetic",
                     "--environment", "test", "--confirm-isolation"]
+            preflight_patch = (patch.object(runner, "boundary_preflight", side_effect=KeyboardInterrupt)
+                               if interrupted else
+                               patch.object(runner, "boundary_preflight", return_value=preflight(help_text)))
             with patch.dict(os.environ, {}, clear=True), \
                  patch.object(storage, "configured_root", return_value=self.root), \
                  patch.object(runner, "catalog_cases", return_value=({}, {self.case["id"]: self.case})), \
                  patch.object(runner, "git", side_effect=lambda *a: fixture if a[0] == "archive" else b"revision"), \
                  patch.object(skills, "install"), \
                  patch.object(runner.shutil, "which", return_value="/fake/claude"), \
-                 patch.object(runner.subprocess, "check_output", side_effect=[help_text, "2.1.333"]), \
-                 patch.object(runner.trial_resources, "run_group", side_effect=fake_run), \
+                 patch.object(runner, "PREFLIGHT_ENABLED", True), \
+                 patch.object(runner, "agent_version", return_value="2.1.333"), \
+                 preflight_patch, \
+                 patch.object(runner.trial_resources, "run_group") as agent, \
                  patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
-                self.assertEqual(runner.main(), int(interrupted))
+                if interrupted:
+                    with self.assertRaises(KeyboardInterrupt):
+                        runner.main()
+                else:
+                    self.assertEqual(runner.main(), 1)  # blocked: tasks are never launched (D7)
+            agent.assert_not_called()
             trial, = set(self.root.iterdir()) - before
             workspace = Path(next(l.split(": ", 1)[1] for l in output.getvalue().splitlines() if l.startswith("Workspace temporal:")))
             self.addCleanup(shutil.rmtree, workspace, True)
-            self.assertFalse((workspace / "evidence/stdout.jsonl").exists())
             shutil.rmtree(workspace)
+            if interrupted:
+                self.assertEqual([doc["stage"] for doc in storage.history(trial)[0]][-1], "incomplete")
+                continue
             report = storage.inspect(trial)
-            self.assertEqual(report["execution_status"], "blocked" if interrupted else "executed")
+            self.assertEqual(report["execution_status"], "blocked")
             self.assertEqual(report["integrity"], "verified")
             self.assertFalse(report["missing_execution_files"])
-            self.assertGreater(report["files"]["stdout.jsonl"]["bytes"], 0)
             with patch.object(sys, "argv", ["analysis", str(trial)]), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(analysis.main(), 0)
             draft = skills.read_json(trial / "evidence/results.review.json")["runs"][0]
-            self.assertEqual(draft["status"], "blocked" if interrupted else "executed")
-            if not interrupted:
-                self.assertTrue(all(v == "not_verified" for v in draft["checks"].values()))
+            self.assertEqual(draft["status"], "blocked")
 
     def test_verify_cli_distinguishes_unsealed_from_verified(self):
         trial = self.allocate()

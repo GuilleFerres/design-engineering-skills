@@ -15,7 +15,7 @@ Objetivo: lanzar el agente (solo preflight D8) por la frontera de producción, c
 - T3 [S4] B01.5.3 runner. Ruta: inline. Riesgo: item 2 y 3 (frontera y contrato del runner). Hecha: e942098 (3a: llave, candado, lanzamiento acotado) y el commit de 3b (runner, tests D3, señales). Verificado de forma independiente y revisión nativa aprobada (791ce8c).
 - T4 [S3] B01.5.4 registro de capacidades y puerta. Ruta: inline. Riesgo: item 2 (puerta de seguridad). Hecha en el commit de B01.5.4; verificado de forma independiente, hallazgos corregidos; revisión nativa aprobada.
 - T5a [S1-S4] B01.5.5 etapa A, validación sintética (sección 5.4). Medición, informe, verificación independiente y correcciones hechos; revisión nativa y punto de control pendientes.
-- T5b [S1-S4] B01.5.5 etapa B, preflight real. Bloqueada: requiere tu autorización expresa tras el punto de control.
+- T5b [S1-S4] B01.5.5 etapa B, preflight real. Comando dedicado implementado (claude_preflight.py); bloqueada su ejecución: requiere tu autorización expresa y la aprobación de la promoción.
 
 ## Log
 

@@ -11,7 +11,9 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import trial_capabilities as cap
 
+SHA = "ab" * 32
 APPROVAL = "Decisión del usuario (2026-12-18)"
+AUTH = f"{APPROVAL}: preflight real de 9.9.9 sha256={SHA}"
 
 
 def verified(fingerprint):
@@ -25,8 +27,10 @@ class CapabilityTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
         self.now = cap.fingerprint("9.9.9")
+        self.manifest = self.tmp / "manifest.json"
+        self.manifest.write_text(json.dumps({"schema_version": 1, "agents": {"9.9.9": {"sha256": SHA}}}))
 
-    def registry(self, names=cap.PREFLIGHT_REQUIRED, authorization=APPROVAL, mutate=None):
+    def registry(self, names=cap.PREFLIGHT_REQUIRED, authorization=AUTH, mutate=None):
         self.count = getattr(self, "count", 0) + 1
         data = json.loads(cap.REGISTRY.read_text())
         for name in names:
@@ -48,20 +52,49 @@ class CapabilityTests(unittest.TestCase):
         self.assertGreater(len(cap.gate("2.1.352", task=True)), len(reasons) - 1)
 
     def test_fully_verified_registry_with_authorization_allows_the_preflight(self):
-        self.assertEqual(cap.gate("9.9.9", registry=self.registry(), current=self.now), [])
+        self.assertEqual(cap.gate("9.9.9", manifest=self.manifest, registry=self.registry(), current=self.now), [])
 
     def test_verified_preflight_still_blocks_tasks(self):
-        reasons = cap.gate("9.9.9", task=True, registry=self.registry(), current=self.now)
+        reasons = cap.gate("9.9.9", task=True, manifest=self.manifest, registry=self.registry(), current=self.now)
         self.assertEqual(sorted(r.split(": ")[1] for r in reasons), ["credential_free_auth", "provider_channel"])
 
+    def test_the_preflight_ignores_only_the_agent_version_but_tasks_do_not(self):
+        registry = self.registry()
+        other = dict(self.now, agent_version="2.1.352")
+        self.assertEqual(cap.gate("9.9.9", manifest=self.manifest, registry=registry, current=other), [])
+        tasks = cap.gate("9.9.9", task=True, manifest=self.manifest, registry=registry, current=other)
+        self.assertTrue(any("agent_version" in r for r in tasks))
+        # Every other component still invalidates the preflight (D6).
+        for component in self.now:
+            if component == "agent_version":
+                continue
+            with self.subTest(component):
+                self.assertTrue(cap.gate("9.9.9", manifest=self.manifest, registry=registry,
+                                         current=dict(self.now, **{component: "x"})))
+
+    def test_the_authorization_must_name_this_exact_version_and_manifest_hash(self):
+        def blocked(auth, version="9.9.9", manifest=None):
+            reg = self.registry(authorization=auth)
+            return cap.gate(version, manifest=manifest or self.manifest, registry=reg, current=self.now)
+        self.assertEqual(blocked(AUTH), [])
+        self.assertIn("no nombra", blocked(f"{APPROVAL} 9.9.9 sha256={'cd' * 32}")[0])      # other hash
+        self.assertIn("no nombra", blocked(f"{APPROVAL} 9.9.8 sha256={SHA}")[0])             # other version
+        self.assertIn("no nombra", blocked(f"{APPROVAL} sha256={SHA}")[0])                   # no version
+        self.assertIn("no nombra", blocked(f"{APPROVAL} 9.9.9")[0])                          # no hash
+        self.assertIn("sin entrada", blocked(AUTH, version="9.9.10")[0].replace("no tiene entrada válida", "sin entrada"))
+        broken = self.tmp / "broken.json"
+        broken.write_text("{}")
+        self.assertIn("entrada válida", blocked(AUTH, manifest=broken)[0])
+        self.assertIn("entrada válida", blocked(AUTH, manifest=self.tmp / "missing.json")[0])
+
     def test_missing_user_authorization_blocks_even_if_verified(self):
-        reasons = cap.gate("9.9.9", registry=self.registry(authorization=None), current=self.now)
+        reasons = cap.gate("9.9.9", manifest=self.manifest, registry=self.registry(authorization=None), current=self.now)
         self.assertEqual(len(reasons), 1)
         self.assertIn("autorización expresa", reasons[0])
 
     def test_one_missing_capability_blocks(self):
         names = [n for n in cap.PREFLIGHT_REQUIRED if n != "network_blocked"]
-        reasons = cap.gate("9.9.9", registry=self.registry(names), current=self.now)
+        reasons = cap.gate("9.9.9", manifest=self.manifest, registry=self.registry(names), current=self.now)
         self.assertEqual(reasons, ["Capacidad no verificada: network_blocked"])
 
     def test_each_change_returns_the_capability_to_not_verified(self):
@@ -70,7 +103,14 @@ class CapabilityTests(unittest.TestCase):
         for component in self.now:
             with self.subTest(component=component):
                 changed = dict(self.now, **{component: "changed"})
-                reasons = cap.gate("9.9.9", registry=registry, current=changed)
+                # agent_version only invalidates tasks (RUNNER-BOUNDARY.md 5.5); everything else, both.
+                reasons = cap.gate("9.9.9", task=component == "agent_version", manifest=self.manifest,
+                                   registry=registry, current=changed)
+                if component == "agent_version":
+                    invalidated = [r for r in reasons if "invalidada" in r]
+                    self.assertEqual(len(invalidated), len(cap.PREFLIGHT_REQUIRED))
+                    self.assertTrue(all("agent_version" in r for r in invalidated))
+                    continue
                 self.assertEqual(len(reasons), len(cap.PREFLIGHT_REQUIRED))
                 self.assertTrue(all(component in r for r in reasons))
 
@@ -126,8 +166,8 @@ class CapabilityTests(unittest.TestCase):
         # A component added or removed on either side counts as a change (union, not intersection).
         registry = self.registry()
         smaller = {k: v for k, v in self.now.items() if k != "arch"}
-        self.assertTrue(cap.gate("9.9.9", registry=registry, current=smaller))
-        self.assertTrue(cap.gate("9.9.9", registry=registry, current=dict(self.now, extra="x")))
+        self.assertTrue(cap.gate("9.9.9", manifest=self.manifest, registry=registry, current=smaller))
+        self.assertTrue(cap.gate("9.9.9", manifest=self.manifest, registry=registry, current=dict(self.now, extra="x")))
 
     def test_incomplete_or_malformed_entries_make_the_registry_unusable(self):
         def drop(field):
@@ -142,14 +182,14 @@ class CapabilityTests(unittest.TestCase):
         for label, path in cases.items():
             with self.subTest(label), self.assertRaises(cap.RegistryError):
                 cap.load(path)
-            self.assertTrue(cap.gate("9.9.9", registry=path, current=self.now)[0].startswith("Registro de capacidades inutilizable"))
+            self.assertTrue(cap.gate("9.9.9", manifest=self.manifest, registry=path, current=self.now)[0].startswith("Registro de capacidades inutilizable"))
 
     def test_duplicate_keys_and_unreadable_files_fail_closed(self):
         dup = self.tmp / "dup.json"
         dup.write_text('{"schema_version":1,"schema_version":1,"preflight_authorization":null,"capabilities":{}}')
         for path in (dup, self.tmp / "missing.json"):
             with self.subTest(path=path.name):
-                self.assertTrue(cap.gate("9.9.9", registry=path, current=self.now))
+                self.assertTrue(cap.gate("9.9.9", manifest=self.manifest, registry=path, current=self.now))
 
     def test_the_module_cannot_write_the_registry_or_start_processes(self):
         source = (SCRIPTS / "trial_capabilities.py").read_text()

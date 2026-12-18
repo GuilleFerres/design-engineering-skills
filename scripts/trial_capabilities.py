@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 from pathlib import Path
 
 import trial_bwrap_probe
@@ -105,13 +106,27 @@ def load(path=REGISTRY):
     return data
 
 
-def gate(agent_version, *, task=False, registry=REGISTRY, current=None):
-    """Reasons that block the launch; an empty list means every requirement holds."""
+def _manifest_sha(agent_version, manifest):
+    try:
+        entry = json.loads(Path(manifest).read_text(encoding="utf-8"))["agents"][agent_version]
+        sha = entry["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
+
+
+def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest=MANIFEST):
+    """Reasons that block the launch; an empty list means every requirement holds.
+
+    The preflight proves the boundary, not an agent build: its comparison ignores `agent_version`
+    (the binary is pinned by the manifest hash, which is fingerprinted) and the user's
+    authorization must name the exact version and manifest SHA-256. Tasks compare everything."""
     try:
         data = load(registry)
         current = current if current is not None else fingerprint(agent_version)
     except (RegistryError, OSError) as exc:
         return [f"Registro de capacidades inutilizable: {exc}"]
+    ignored = set() if task else {"agent_version"}
     reasons = []
     for name in (TASK_REQUIRED if task else PREFLIGHT_REQUIRED):
         entry = data["capabilities"][name]
@@ -119,9 +134,16 @@ def gate(agent_version, *, task=False, registry=REGISTRY, current=None):
             reasons.append(f"Capacidad no verificada: {name}")
             continue
         changed = sorted(k for k in current.keys() | entry["fingerprint"].keys()
-                         if current.get(k) != entry["fingerprint"].get(k))
+                         if k not in ignored and current.get(k) != entry["fingerprint"].get(k))
         if changed:
             reasons.append(f"Capacidad invalidada por cambios en {', '.join(changed)}: {name}")
-    if not task and data["preflight_authorization"] is None:
-        reasons.append("Falta la autorización expresa del usuario para el preflight real (D8)")
+    if not task:
+        sha = _manifest_sha(agent_version, manifest)
+        authorization = data["preflight_authorization"]
+        if authorization is None:
+            reasons.append("Falta la autorización expresa del usuario para el preflight real (D8)")
+        elif sha is None:
+            reasons.append(f"La versión {agent_version} no tiene entrada válida en el manifiesto")
+        elif f"{agent_version} sha256={sha}" not in authorization:
+            reasons.append("La autorización del preflight no nombra esta versión y este hash del manifiesto")
     return reasons

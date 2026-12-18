@@ -29,7 +29,7 @@ def run(executable, evidence_dir):
     skills.require(not evidence_dir.is_relative_to(skills.ROOT), "La evidencia no puede escribirse dentro del repositorio")
     version = claude_trials.agent_version(executable)
     report = {"schema_version": 1, "stage": "B", "agent_version": version, "executed": False,
-              "disclaimer": NOT_VALIDATED}
+              "launch_attempted": False, "disclaimer": NOT_VALIDATED}
     started = time.monotonic()
     evidence_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = evidence_dir.stat()
@@ -40,6 +40,9 @@ def run(executable, evidence_dir):
         if reasons:
             report.update(status="blocked", reason="puerta de capacidades (D7): " + "; ".join(reasons))
         else:
+            # `executed` is true only once both runs returned; `launch_attempted` says the boundary
+            # was entered, so a failure between the two runs is not read as "nothing ran".
+            report["launch_attempted"] = True
             _boundary(executable, version, report)
     except agent_delivery.DeliveryError as exc:
         report.update(status="blocked", reason=f"Frontera: {exc}")

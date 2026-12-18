@@ -171,10 +171,17 @@ class PreflightCommandTests(unittest.TestCase):
         self.assertNotIn("Traceback", done.stderr)
         self.assertFalse(self.out.exists())
 
+    def run_blocked_by_gate(self):
+        self.out = self.tmp / "evidence-gate"
+        with mock.patch.object(trials.agent_delivery, "load_manifest", return_value=self.manifest):
+            return pre.run(self.exe, self.out)[1]
+
     def test_a_version_missing_from_the_manifest_is_blocked_by_the_boundary(self):
         code, report = self.run_with(manifest={"schema_version": 1, "agents": {}})
         self.assertEqual((code, report["status"], report["executed"]), (1, "blocked", False))
         self.assertTrue(report["reason"].startswith("Frontera:"))
+        self.assertTrue(report["launch_attempted"])   # the boundary was entered, whatever it managed to run
+        self.assertFalse(self.run_blocked_by_gate()["launch_attempted"])
 
     def test_a_wrong_version_output_fails(self):
         self.exe.write_text(AGENT.replace('print("9.9.9")', 'print("0.0.1")'))

@@ -765,7 +765,7 @@ def _retire_executable(executable):
 class AgentLimits:
     """Resource limits the runner enforces and the profile records."""
     timeout_s: int = 30
-    memory_bytes: int = 1024**3
+    memory_bytes: int = 2 * 1024**3
     processes: int = 32
     output_bytes: int = 256 * 1024
     home_bytes: int = 16 * 1024 * 1024

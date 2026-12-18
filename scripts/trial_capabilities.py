@@ -33,6 +33,10 @@ TASK_REQUIRED = PREFLIGHT_REQUIRED + ("provider_channel", "credential_free_auth"
 KNOWN = frozenset(TASK_REQUIRED)
 EVIDENCE_FIELDS = ("profile", "fingerprint", "negative_control", "independent_verifier", "approval")
 APPROVAL_PREFIX = "Decisión del usuario ("
+APPROVAL_RE = re.compile(r"Decisión del usuario \(\d{4}-\d{2}-\d{2}\)( [^\n]+)?")
+# The only accepted form of the preflight authorization: one line, anchored, nothing before or after.
+AUTHORIZATION_RE = re.compile(r"Decisión del usuario \(\d{4}-\d{2}-\d{2}\) autoriza el preflight real: "
+                              r"(\d+\.\d+\.\d+) sha256=([0-9a-f]{64})")
 
 
 class RegistryError(ValueError):
@@ -85,8 +89,9 @@ def load(path=REGISTRY):
             or isinstance(data["schema_version"], bool) or data["schema_version"] != 1:
         raise RegistryError("Estructura de registro no válida")
     auth = data["preflight_authorization"]
-    if auth is not None and not (isinstance(auth, str) and auth.startswith(APPROVAL_PREFIX)):
-        raise RegistryError("La autorización del preflight debe ser una «Decisión del usuario (fecha)»")
+    if auth is not None and not (isinstance(auth, str) and AUTHORIZATION_RE.fullmatch(auth)):
+        raise RegistryError("La autorización del preflight debe tener la forma exacta "
+                            "«Decisión del usuario (AAAA-MM-DD) autoriza el preflight real: <versión> sha256=<hash>»")
     caps = data["capabilities"]
     if not isinstance(caps, dict) or set(caps) != KNOWN:
         raise RegistryError("Capacidades desconocidas o ausentes")
@@ -101,7 +106,7 @@ def load(path=REGISTRY):
             raise RegistryError(f"{name}: faltan o sobran evidencias de D6")
         if not all(isinstance(entry[f], str if f != "fingerprint" else dict) and entry[f] for f in EVIDENCE_FIELDS):
             raise RegistryError(f"{name}: evidencias vacías o con tipo incorrecto")
-        if not entry["approval"].startswith(APPROVAL_PREFIX):
+        if not APPROVAL_RE.fullmatch(entry["approval"]):
             raise RegistryError(f"{name}: la aprobación debe ser una «Decisión del usuario (fecha)»")
     return data
 
@@ -144,6 +149,6 @@ def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest
             reasons.append("Falta la autorización expresa del usuario para el preflight real (D8)")
         elif sha is None:
             reasons.append(f"La versión {agent_version} no tiene entrada válida en el manifiesto")
-        elif f"{agent_version} sha256={sha}" not in authorization:
+        elif AUTHORIZATION_RE.fullmatch(authorization).groups() != (agent_version, sha):
             reasons.append("La autorización del preflight no nombra esta versión y este hash del manifiesto")
     return reasons

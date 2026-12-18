@@ -13,7 +13,7 @@ import trial_capabilities as cap
 
 SHA = "ab" * 32
 APPROVAL = "Decisión del usuario (2026-12-18)"
-AUTH = f"{APPROVAL}: preflight real de 9.9.9 sha256={SHA}"
+AUTH = f"{APPROVAL} autoriza el preflight real: 9.9.9 sha256={SHA}"
 
 
 def verified(fingerprint):
@@ -77,15 +77,46 @@ class CapabilityTests(unittest.TestCase):
             reg = self.registry(authorization=auth)
             return cap.gate(version, manifest=manifest or self.manifest, registry=reg, current=self.now)
         self.assertEqual(blocked(AUTH), [])
-        self.assertIn("no nombra", blocked(f"{APPROVAL} 9.9.9 sha256={'cd' * 32}")[0])      # other hash
-        self.assertIn("no nombra", blocked(f"{APPROVAL} 9.9.8 sha256={SHA}")[0])             # other version
-        self.assertIn("no nombra", blocked(f"{APPROVAL} sha256={SHA}")[0])                   # no version
-        self.assertIn("no nombra", blocked(f"{APPROVAL} 9.9.9")[0])                          # no hash
-        self.assertIn("sin entrada", blocked(AUTH, version="9.9.10")[0].replace("no tiene entrada válida", "sin entrada"))
+        self.assertIn("no nombra", blocked(AUTH.replace(SHA, "cd" * 32))[0])             # other hash
+        self.assertIn("no nombra", blocked(AUTH.replace("9.9.9", "9.9.8"))[0])            # other version
+        self.assertIn("no tiene entrada válida", blocked(AUTH, version="9.9.10")[0])      # no manifest entry
         broken = self.tmp / "broken.json"
         broken.write_text("{}")
         self.assertIn("entrada válida", blocked(AUTH, manifest=broken)[0])
         self.assertIn("entrada válida", blocked(AUTH, manifest=self.tmp / "missing.json")[0])
+
+    def test_only_the_exact_anchored_authorization_form_is_loadable(self):
+        # Verifier probes: negation, version-prefix confusion, trailing hex, two pairs, newlines,
+        # missing date, loose prefix. All must make the registry unusable (fail closed).
+        bad = [f"{APPROVAL} NO autorizo el preflight real: 9.9.9 sha256={SHA}",
+               f"# {AUTH}", AUTH + "ff", AUTH + "\n", "\n" + AUTH, AUTH + f" 9.9.9 sha256={'cd' * 32}",
+               f"{APPROVAL} autoriza el preflight real: 19.9.9 sha256={SHA}x",
+               f"Decisión del usuario (x autoriza el preflight real: 9.9.9 sha256={SHA}",
+               f"Decisión del usuario (2026-12-18) 9.9.9 sha256={SHA}", AUTH.upper(),
+               AUTH.replace("(2026-12-18)", "(18/12/2026)"), AUTH + " ", AUTH.replace(SHA, SHA.upper()), "", 7]
+        for i, auth in enumerate(bad):
+            with self.subTest(i=i, auth=str(auth)[:60]), self.assertRaises(cap.RegistryError):
+                cap.load(self.registry(authorization=auth))
+
+    def test_a_longer_version_never_matches_a_shorter_authorized_one(self):
+        # 12.1.352 vs 2.1.352 and 2.1.3521 vs 2.1.352 (verifier F2): the version is compared exactly.
+        manifest = self.tmp / "m2.json"
+        manifest.write_text(json.dumps({"schema_version": 1, "agents": {"12.1.352": {"sha256": SHA},
+                                                                            "2.1.3521": {"sha256": SHA}}}))
+        auth = f"{APPROVAL} autoriza el preflight real: 2.1.352 sha256={SHA}"
+        for version in ("12.1.352", "2.1.3521"):
+            with self.subTest(version):
+                reasons = cap.gate(version, manifest=manifest, registry=self.registry(authorization=auth), current=self.now)
+                self.assertIn("no nombra", reasons[0])
+
+    def test_the_manifest_hash_must_be_exactly_64_lowercase_hex(self):
+        for sha in ("", "ab" * 31, "AB" * 32, "ab" * 32 + "0", "zz" * 32, 5, None, ".*"):
+            path = self.tmp / "m3.json"
+            path.write_text(json.dumps({"schema_version": 1, "agents": {"9.9.9": {"sha256": sha}}}))
+            with self.subTest(sha=sha):
+                self.assertIsNone(cap._manifest_sha("9.9.9", path))
+        path.write_text(json.dumps({"schema_version": 1, "agents": {"9.9.9": {"sha256": SHA}}}))
+        self.assertEqual(cap._manifest_sha("9.9.9", path), SHA)
 
     def test_missing_user_authorization_blocks_even_if_verified(self):
         reasons = cap.gate("9.9.9", manifest=self.manifest, registry=self.registry(authorization=None), current=self.now)
@@ -173,6 +204,7 @@ class CapabilityTests(unittest.TestCase):
         def drop(field):
             return lambda d: d["capabilities"]["sealed_delivery"].pop(field)
         cases = {f"sin {f}": self.registry(mutate=drop(f)) for f in cap.EVIDENCE_FIELDS}
+        cases["aprobación sin fecha"] = self.registry(mutate=lambda d: d["capabilities"]["sealed_delivery"].update(approval="Decisión del usuario (x) ok"))
         cases["aprobación sin el formato"] = self.registry(mutate=lambda d: d["capabilities"]["sealed_delivery"].update(approval="ok"))
         cases["evidencia en no verificada"] = self.registry(mutate=lambda d: d["capabilities"]["provider_channel"].update(approval=APPROVAL))
         cases["capacidad desconocida"] = self.registry(mutate=lambda d: d["capabilities"].update(extra={"status": "not_verified"}))

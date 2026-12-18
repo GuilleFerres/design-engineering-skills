@@ -1,6 +1,6 @@
 # B01.5 — Runner real sobre la frontera de producción
 
-Estado: B01.5.0 (inventario y diseño) con las decisiones D1–D8 aprobadas por el usuario el 2026-12-18, con condiciones (sección 5.1). No hay código, no se ha ejecutado Claude y la ejecución real de tareas sigue deshabilitada. Un punto queda bloqueado a la espera de tu decisión: la inmutabilidad del ejecutable (D4, sección 5.2).
+Estado: B01.5.0 (inventario y diseño) con las decisiones D1–D8 aprobadas por el usuario el 2026-12-18, con condiciones (sección 5.1). No hay código, no se ha ejecutado Claude y la ejecución real de tareas sigue deshabilitada. D4 se resolvió el 2026-12-18 con la opción (i), copia sellada en `memfd` (sección 5.2); el preflight real de D8 sigue sin ejecutarse.
 
 ## 1. Objetivo y alcance
 
@@ -87,7 +87,7 @@ Registro literal de lo aprobado. Cada fila es una «Decisión del usuario (2026-
 | D1 | Opción A: mantener el bloqueo total de red | El canal mediado hacia la API del proveedor se diseña en una fase independiente, con ADR, modelo de amenazas y pruebas específicas. No se diseña aquí |
 | D2 | Opción A: ninguna credencial | Sin credenciales reales, perfiles autenticados ni configuraciones personales. Solo configuración sintética |
 | D3 | Opción A: el runner usa solo el lanzador de producción y los perfiles autorizados | Además de los imports, verificar que no exista ninguna ruta alternativa de ejecución que evite la frontera. Documentar el cambio de la regla 9 de LAUNCHER.md (hecho en LAUNCHER.md, sección 9, nota de 2026-12-18) |
-| D4 | Opción A condicionada: descriptor anclado, montaje de solo lectura y SHA-256 contra un manifiesto fijado por versión | Analizar y probar explícitamente la sustitución de ruta y la modificación del contenido desde el host. El anclaje del descriptor no se considera suficiente por sí solo para garantizar la inmutabilidad. Justificar con criterios técnicos y de recursos la exclusión de la copia sellada. **Bloqueado en parte: ver 5.2** |
+| D4 | **Revisada el 2026-12-18**: opción (i), copia sellada en `memfd`, condicionada a su validación técnica. Sustituye a la opción A del mismo día (descriptor anclado más hash), que se descarta | Ver 5.2: nueve condiciones del usuario y diseño. Se descartan (ii) y (iii) porque no garantizan la inmutabilidad en ejecuciones futuras y podrían separar la frontera verificada de la usada en producción |
 | D5 | Opción A: HOME y `CLAUDE_CONFIG_DIR` como tmpfs efímeros | Sin escritura persistente del agente en el host. Límites de recursos. Evidencias recogidas por componentes externos de confianza, según B16 |
 | D6 | Aprobado con ampliaciones | Se mantienen las cinco condiciones. Además, una capacidad vuelve a `not_verified` ante cambios relevantes en el lanzador, el perfil de aislamiento, el manifiesto, las dependencias de ejecución o las políticas de seguridad. Se documentan el alcance y la independencia del verificador |
 | D7 | Aprobado: política fail-closed | `--confirm-isolation` no sustituye la verificación técnica ni permite ejecutar tareas si faltan capacidades requeridas |
@@ -95,7 +95,7 @@ Registro literal de lo aprobado. Cada fila es una «Decisión del usuario (2026-
 
 La ejecución real de tareas sigue deshabilitada. `main` no se toca.
 
-### 5.2 Bloqueo: inmutabilidad del ejecutable (D4)
+### 5.2 Inmutabilidad del ejecutable (D4): análisis y decisión
 
 Medido en este equipo el 2026-12-18: el binario real es `~/.local/share/claude/versions/2.1.352`, de 319 918 768 bytes (unos 305 MiB), propiedad del usuario con modo 755, en ext4 y sin atributo inmutable. La memoria libre es de unos 20 GiB.
 
@@ -107,12 +107,29 @@ Consecuencia: con la opción A sola, **la inmutabilidad frente al host no se pue
 
 Corrección a lo que dije en B01.5.0: descarté la copia sellada con «imposible por los 300 MB». No es cierto en este equipo. Una copia en `memfd` con `F_SEAL_WRITE`, `F_SEAL_GROW` y `F_SEAL_SHRINK` ocupa unos 305 MiB de memoria por lanzamiento, y leerla y calcular su hash cuesta del orden de un segundo. Es viable, y es la única opción sin privilegios que sí da inmutabilidad: los sellos impiden escribir en ella incluso al usuario. Sus costes son memoria por lanzamiento (más si hay lanzamientos concurrentes), el tiempo de copia y que el sandbox ejecuta una copia y no el archivo en disco, lo que hay que verificar para el cargador dinámico y para `/proc/self/exe`. La exclusión de la copia sellada, por tanto, no se justifica por los recursos de este equipo. Solo se justificaría si el binario se ejecuta mal desde `memfd`, y eso no está probado.
 
-Decisión que necesito de ti, antes de B01.5.2:
-- **(i)** Copia sellada en `memfd` (inmutabilidad real; coste de memoria y tiempo). Es mi recomendación y exige medir que el binario arranca desde ella.
-- **(ii)** Descriptor anclado más hash, aceptando por escrito que la modificación en el sitio entre el hash y el `exec` no se previene, solo se detecta en el siguiente lanzamiento. Nunca contaría como inmutabilidad para promover una capacidad.
-- **(iii)** Una combinación: anclado y verificado cada vez, con la copia sellada solo como protección durante el preflight de D8.
+Decisión del usuario (2026-12-18): **opción (i)**, copia sellada en `memfd`, condicionada a su validación técnica. Se descartan (ii) y (iii).
 
-Hasta entonces B01.5.2 no se implementa. B01.5.1 no depende de esta decisión.
+#### Condiciones de D4 (del usuario)
+
+1. Copia sellada mediante `memfd`. 2. Estudiar y aplicar `F_SEAL_WRITE`, `F_SEAL_GROW`, `F_SEAL_SHRINK` y `F_SEAL_SEAL`. 3. Verificar el SHA-256 de la copia después de sellar y antes de ejecutarla. 4. El ejecutable usado es exactamente el objeto sellado y verificado. 5. Pruebas activas de que no se puede modificar, ampliar ni reducir la copia. 6. Controles negativos que demuestren que esas pruebas detectan la ausencia de los sellos. 7. Compatibilidad con Bubblewrap y con las restricciones del kernel. 8. Ciclo de vida de los descriptores documentado, sin fugas de descriptores ni de memoria. 9. Límites de tamaño, concurrencia y consumo de recursos. 10. Análisis separado de la integridad de las dependencias dinámicas y de los riesgos residuales del host. 11. Ante cualquier fallo de sellado, verificación o compatibilidad, la ejecución se bloquea, sin fallback automático al descriptor anclado sin sellar. 12. Sin reutilización de copias selladas entre ejecuciones por ahora.
+
+#### Diseño (se valida en B01.5.2; nada de esto está implementado)
+
+- **Entrega.** El sandbox monta la propia `memfd` con `--ro-bind /proc/self/fd/N`, como ya hacen `AnchoredSource` y `MinimalRoot`. No se usa `--ro-bind-data`: ese camino hace que Bubblewrap cree una segunda copia de 305 MiB dentro del sandbox, y entonces lo que se ejecuta no sería el objeto que se selló y se verificó (condición 4). Si Bubblewrap 0.9.0 no admite montar una `memfd` como archivo ejecutable, esa parte se detiene y se presenta la evidencia. Riesgo conocido: el código existente (`trial_bwrap_sealed_copy.py`) documenta que un archivo montado con `--ro-bind-data` falla en `execve` con ENOENT, y por eso los ejecutables de la fixture se copian con `--file`. Un bind de `/proc/self/fd/N` sobre una `memfd` podría comportarse igual; hay que medirlo en B01.5.2. Si fallara, la alternativa `--file` vuelve a crear una copia dentro del sandbox, y entonces D4 condición 4 («exactamente el objeto sellado») no se cumpliría: se detiene la subfase y te presento la evidencia, sin elegir yo una alternativa.
+- **Orden fijo.** Resolver y abrir el binario; copiar a una `memfd` con `MFD_ALLOW_SEALING`; aplicar los cuatro sellos; leer los sellos de vuelta; calcular el SHA-256 leyendo la propia `memfd`; comparar con el manifiesto por versión; solo entonces lanzar. Cualquier fallo bloquea. No existe una rama que lance sin sellos.
+- **Identidad con lo ejecutado.** El hash se calcula sobre la `memfd` que se pasa al lanzamiento. Con los sellos activos sus bytes no cambian entre el hash y el `exec`.
+- **Ciclo de vida.** La `memfd` la crea el runner con `MFD_CLOEXEC`, la hereda el hijo solo por `pass_fds` y se cierra en el padre al volver el lanzamiento, tanto en éxito como en error. El sandbox cierra los descriptores superiores a 2 con el bootstrap existente. Los tests comprueban que no quedan `memfd` abiertas ni entradas `/memfd:` visibles tras el lanzamiento, y que la memoria del proceso vuelve a su valor previo.
+- **Límites.** Tamaño máximo del binario fijado en el contrato (512 MiB; el actual mide 305 MiB), un solo lanzamiento del agente a la vez, y los límites de tiempo, memoria, procesos y salida de `AgentLimits`. Sin reutilización de copias entre ejecuciones.
+- **Evidencia de compatibilidad ya medida (2026-12-18, sin ejecutar Claude).** Kernel 7.0.0-44-generic, Bubblewrap 0.9.0, `vm.memfd_noexec = 0` (se permite ejecutar desde `memfd`). Falta medir la ejecución real desde la `memfd` con un sustituto sintético y, después, la del binario real en el preflight de D8.
+- **Dependencias dinámicas.** El binario es un ELF dinámico. Su intérprete y sus bibliotecas vienen de `/usr`, `/lib` y `/lib64` del host, no de la `memfd`. Su integridad es un análisis aparte: el manifiesto por versión incluirá la lista resuelta de dependencias con SHA-256, que se comprueba antes de cada lanzamiento. Esas rutas solo las puede escribir root; un root comprometido queda fuera del modelo.
+- **Riesgos residuales del host.** Un proceso con permisos de root o con `ptrace` sobre el runner puede alterar el runner antes de crear la `memfd`; el hash contra el manifiesto detecta un binario distinto, pero no un runner comprometido. La suplantación del manifiesto exige modificar el repositorio. Un kernel que cambie el comportamiento de `memfd` o de los sellos invalida la capacidad (D6).
+
+#### Pruebas exigidas por D4
+
+- Activas: escribir, ampliar y reducir la copia sellada falla, y añadir sellos tras `F_SEAL_SEAL` falla.
+- Controles negativos: una copia sin `F_SEAL_WRITE`, otra sin `F_SEAL_GROW`, otra sin `F_SEAL_SHRINK` y otra sin `F_SEAL_SEAL` hacen fallar la comprobación de sellos del lanzador, y cada prueba activa detecta su ausencia.
+- Un hash distinto del manifiesto, una versión desconocida y un tamaño mayor que el máximo bloquean el lanzamiento, y ningún camino cae a un descriptor sin sellar.
+- Sin fugas de descriptores ni de memoria tras cada lanzamiento, en éxito y en error.
 
 ### 5.3 Alcance cerrado de D8 (preflight del binario real)
 
@@ -127,15 +144,15 @@ Autorización específica para el preflight, no una excepción genérica a D7. C
 - No se ejecutan prompts, skills, tareas reales ni ensayos que requieran un modelo.
 - El resultado se interpreta como «el binario arranca bajo la frontera» y nada más. No valida la ejecución real del agente ni promueve ninguna capacidad.
 
-Si alguna condición no se puede garantizar técnicamente, el preflight real no se ejecuta y se informa del bloqueo. El primer preflight real no se lanzará hasta que 5.2 esté resuelto y la frontera esté implementada y probada con el sustituto sintético.
+Si alguna condición no se puede garantizar técnicamente, el preflight real no se ejecuta y se informa del bloqueo. El primer preflight real no se lanzará hasta que D4 (5.2) esté validado técnicamente, la frontera esté implementada y probada con el sustituto sintético y tú lo confirmes.
 
 ## 6. Subfases (aprobadas el 2026-12-18)
 
-- **B01.5.1** Contrato de `agent()` y tests en rojo: campos, incompatibilidades, rechazo de argv libre y lista cerrada de D8. No depende de 5.2.
-- **B01.5.2** Manifiesto y entrega del ejecutable (D4), con un sustituto sintético. **Bloqueada** hasta resolver 5.2.
+- **B01.5.1** Contrato de `agent()` y tests (RED, luego GREEN solo de la validación de la especificación): campos, incompatibilidades, rechazo de argv libre y lista cerrada de D8. Sin derivar argv ni lanzar nada. Autorizada el 2026-12-18.
+- **B01.5.2** Manifiesto y entrega del ejecutable por `memfd` sellada (D4, opción (i)), con un sustituto sintético. Si Bubblewrap o el kernel no admiten ejecutar el objeto sellado, se detiene la subfase y se presentan las evidencias.
 - **B01.5.3** Runner: preflight y lanzamiento por el mismo Boundary, entorno por lista positiva, tests de señales adaptados y prueba de que no existen rutas alternativas de ejecución (D3).
 - **B01.5.4** Registro de capacidades y puerta en código (D6, D7), con invalidación ampliada.
-- **B01.5.5** Verificación independiente y documentación. Ninguna capacidad se promueve sin tu decisión. El primer preflight real (D8) requiere además tu confirmación de que 5.2 está resuelto.
+- **B01.5.5** Verificación independiente y documentación. Ninguna capacidad se promueve sin tu decisión. El primer preflight real (D8) requiere que D4 esté validado y la frontera probada con el sustituto sintético, y tu confirmación expresa.
 
 ## 7. Riesgos
 
@@ -144,7 +161,8 @@ Si alguna condición no se puede garantizar técnicamente, el preflight real no 
 - **Falso verde.** El sustituto sintético no prueba el comportamiento del binario real (D8).
 - **Seccomp.** El filtro denylist no se ha comparado con el perfil de syscalls del binario real; podría bloquearlo. Solo se sabría con D8 (b).
 - **Tests de señales.** Dependen hoy de PATH y del preflight en el host, así que tendrán que adaptarse.
-- **Inmutabilidad del ejecutable.** Ver 5.2: el anclaje no impide la escritura en el sitio por el mismo usuario.
+- **Inmutabilidad del ejecutable.** Cubierta por D4 (i): copia sellada en `memfd`. Queda por validar con Bubblewrap y el kernel (B01.5.2); si falla, se bloquea.
+- **Memoria.** Cada lanzamiento ocupa unos 305 MiB; por eso un solo agente a la vez y sin reutilizar copias.
 - **Rutas alternativas.** D3 exige probar que ningún camino del runner (subprocess, `os.exec*`, `shutil.which`, `PATH`, módulos cargados dinámicamente) lanza el agente fuera de la frontera. Un test de imports no basta.
 
 ## 8. Criterios de aceptación (previos a implementar)
@@ -153,7 +171,7 @@ Cada criterio lleva el motivo de la decisión que lo exige. Ninguno se da por cu
 
 1. **D1/D2.** Ningún perfil del agente tiene red, credenciales, HOME real ni configuración personal. Un test lo comprueba sobre la huella `launches`, y otro intenta una conexión y espera fallo.
 2. **D3.** Un test estático y otro dinámico demuestran que `claude_trials.py` solo alcanza `production`/`agent`, que no carga `trial_bwrap_experiments`, y que no existe otro camino de ejecución del agente. El cambio de la regla 9 está documentado.
-3. **D4.** La sustitución de ruta tiene un test que la reproduce y falla si el hash no coincide con el manifiesto. La modificación en el sitio tiene un test que mide qué se detecta y qué no, sin afirmar más de lo medido. La justificación de la opción elegida en 5.2 consta con medidas. Un hash o versión desconocidos bloquean el lanzamiento.
+3. **D4 (opción (i)).** Se cumplen las doce condiciones de 5.2: sellos `F_SEAL_WRITE`, `F_SEAL_GROW`, `F_SEAL_SHRINK` y `F_SEAL_SEAL` leídos de vuelta; SHA-256 de la propia `memfd` tras sellar y antes de ejecutar; el sandbox ejecuta ese mismo objeto y no una copia; pruebas activas de que no se puede escribir, ampliar ni reducir; controles negativos para cada sello ausente; compatibilidad con Bubblewrap y el kernel medida; sin fugas de descriptores ni de memoria; límites de tamaño, concurrencia y recursos; análisis de dependencias dinámicas y riesgos del host documentado; cualquier fallo bloquea sin fallback al descriptor sin sellar; sin reutilización de copias. Un hash o versión desconocidos bloquean el lanzamiento.
 4. **D5.** HOME y `CLAUDE_CONFIG_DIR` son tmpfs. Un test comprueba que no queda ningún archivo nuevo en el host tras el lanzamiento. Hay límites de tiempo, memoria, procesos y tamaño de salida, y se prueba que se aplican.
 5. **D5/B16.** La evidencia llega a B16 por stdout y stderr, recogida por el runner y no por el agente, con hash.
 6. **D6.** Una capacidad pasa a `verified` solo con las cinco condiciones. Un cambio en el lanzador, el perfil, el manifiesto, las dependencias de ejecución, las políticas, bwrap, el kernel o el agente la devuelve a `not_verified`; un test por cada causa. El verificador documenta su alcance y su independencia respecto de quien escribió el código.

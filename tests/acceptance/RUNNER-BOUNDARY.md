@@ -190,3 +190,19 @@ Cada criterio lleva el motivo de la decisión que lo exige. Ninguno se da por cu
   - `AgentBoundary` es inmutable y solo se crea con la llave privada del módulo. `require_production` lo rechaza y `require_agent` rechaza lo demás. `args` lanza `NotImplementedError` hasta B01.5.2: no se deriva argv ni se lanza nada.
   - Sin cambios en `production()`, las variantes experimentales ni `claude_trials.py`.
 
+- **B01.5.2, medición previa (2026-12-18). Resultado: BLOQUEADA.** Sin código de producción ni de tests nuevos; guion de medición temporal fuera del repositorio. Se usaron binarios sintéticos del sistema (`/usr/bin/true`, `/usr/bin/python3`), nunca el binario de Claude. Host: kernel 7.0.0-44-generic, Bubblewrap 0.9.0, `vm.memfd_noexec = 0`, `kernel.apparmor_restrict_unprivileged_userns = 1`. La `memfd` se creó con `MFD_ALLOW_SEALING`, se sellaron los cuatro sellos, se leyeron de vuelta y se calculó el SHA-256 desde la propia `memfd` (todo correcto). Después se intentó ejecutarla dentro de la base de producción:
+
+| Intento | Resultado | Cumple D4 |
+|---|---|---|
+| `--ro-bind /proc/self/fd/N /agent` (monta la propia `memfd`) | `bwrap: Can't find source path /proc/self/fd/3`. Bubblewrap resuelve el origen con una ruta real y una `memfd` no la tiene | No, no arranca |
+| `--ro-bind-data N /agent` | `execvp /agent: No such file or directory` (ya documentado en `trial_bwrap_sealed_copy.py`) | No, no arranca |
+| `--file N /agent` (con el desplazamiento de la `memfd` en 0) | Arranca: `true` sale con 0 y `python3 --version` imprime «Python 3.12.3» | Parcial: Bubblewrap crea una segunda copia en un tmpfs del sandbox, así que lo ejecutado no es el objeto sellado y verificado (condición 4) |
+| Desde dentro del sandbox, `os.execve("/proc/self/fd/N")` sobre la `memfd` heredada | `PermissionError: [Errno 13]`. `os.access(X_OK)` da True, la `memfd` tiene modo 0777 y es del mismo uid. La variante sin seccomp (`NoSeccomp`) da el mismo error, así que no es el filtro | No, no arranca |
+| Cargador dinámico: `ld-linux-x86-64.so.2 /proc/self/fd/N` | Código 127, «cannot open shared object file» | No |
+
+Control en el host, fuera del sandbox: `execve("/proc/self/fd/N")` sobre la misma `memfd` sellada funciona (código 0). Control del arnés: la base de producción ejecuta `python("print('hello')")` correctamente.
+
+Causa del cuarto intento, atribuida con el registro del kernel (`journalctl -k`): `apparmor="DENIED" operation="exec" class="file" profile="bwrap" name="/" requested_mask="x" denied_mask="x"`, repetido en cada intento. El perfil `/etc/apparmor.d/bwrap-userns-restrict` del host solo concede `rwlkm` sobre los archivos y limita la ejecución a `pix /**`; una `memfd` no tiene una ruta que case, y AppArmor la identifica como `/`. Es una política del host aplicada a Bubblewrap sin privilegios, no un fallo del lanzador.
+
+Consecuencia: en este equipo **no se puede ejecutar dentro del sandbox el propio objeto `memfd` sellado**, así que no se cumplen la condición 4 («exactamente el objeto sellado y verificado») ni la 7 (compatibilidad con Bubblewrap y el kernel). La condición 11 prohíbe caer a otra vía sin tu decisión. Esta subfase queda detenida y la implementación del manifiesto y de la entrega no ha empezado.
+

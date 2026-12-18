@@ -27,13 +27,14 @@ class CapabilityTests(unittest.TestCase):
         self.now = cap.fingerprint("9.9.9")
 
     def registry(self, names=cap.PREFLIGHT_REQUIRED, authorization=APPROVAL, mutate=None):
+        self.count = getattr(self, "count", 0) + 1
         data = json.loads(cap.REGISTRY.read_text())
         for name in names:
             data["capabilities"][name] = verified(self.now)
         data["preflight_authorization"] = authorization
         if mutate:
             mutate(data)
-        path = self.tmp / "registry.json"
+        path = self.tmp / f"registry{self.count}.json"
         path.write_text(json.dumps(data))
         return path
 
@@ -73,16 +74,60 @@ class CapabilityTests(unittest.TestCase):
                 self.assertEqual(len(reasons), len(cap.PREFLIGHT_REQUIRED))
                 self.assertTrue(all(component in r for r in reasons))
 
+    def test_the_fingerprint_has_exactly_the_expected_components(self):
+        # Pins D6: dropping or weakening a component must fail here, not pass silently.
+        self.assertEqual(cap.BOUNDARY_FILES, (
+            "trial_bwrap_launcher.py", "trial_bwrap_agent_delivery.py", "trial_bwrap_anchor.py",
+            "trial_bwrap_anchor_mount.py", "trial_bwrap_probe.py", "trial_bwrap_sealed_copy.py",
+            "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py", "trial_isolation.py"))
+        self.assertEqual(set(self.now), {*cap.BOUNDARY_FILES, "manifest", "kernel", "arch", "python", "bwrap",
+                                         "apparmor_restrict_userns", "memfd_noexec", "apparmor_profile",
+                                         "agent_version"})
+        self.assertEqual(self.now["agent_version"], "9.9.9")
+        self.assertEqual(self.now["kernel"], __import__("os").uname().release)
+        self.assertRegex(self.now["manifest"], "^[0-9a-f]{64}$")
+        # bwrap is the binary the launcher runs, not whatever PATH offers.
+        import trial_bwrap_probe
+        self.assertEqual(cap.fingerprint("x", bwrap=trial_bwrap_probe.BWRAP)["bwrap"], self.now["bwrap"])
+
+    def test_every_boundary_module_the_runner_loads_is_fingerprinted(self):
+        import subprocess
+        code = ("import sys; sys.path.insert(0, %r); import claude_trials; "
+                "print(sorted(m for m in sys.modules if m.startswith(('trial_bwrap','trial_isolation'))))") % str(SCRIPTS)
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True).stdout
+        loaded = {m + ".py" for m in eval(out)}
+        self.assertLessEqual(loaded, set(cap.BOUNDARY_FILES) | {"trial_bwrap_launcher.py"})
+
+    def test_a_changed_host_fact_invalidates(self):
+        host = self.tmp / "fact"
+        host.write_text("1\n")
+        before = cap.fingerprint("1", host={"memfd_noexec": str(host)})
+        host.write_text("2\n")
+        after = cap.fingerprint("1", host={"memfd_noexec": str(host)})
+        self.assertEqual([k for k in before if before[k] != after[k]], ["memfd_noexec"])
+
+    def test_the_fingerprint_does_not_depend_on_path(self):
+        import os
+        keep = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", keep)
+        os.environ["PATH"] = "/nonexistent"
+        self.assertEqual(cap.fingerprint("9.9.9"), self.now)
+
     def test_the_fingerprint_follows_real_file_edits(self):
         scripts = self.tmp / "scripts"
         scripts.mkdir()
-        for name in (*cap.BOUNDARY_FILES, "agent_manifest.json"):
+        for name in (*cap.BOUNDARY_FILES, "agent_manifest.json"):  # every file the fingerprint reads
             (scripts / name).write_bytes((SCRIPTS / name).read_bytes())
         before = cap.fingerprint("1.0.0", scripts=scripts, bwrap="/nonexistent/bwrap")
         (scripts / "trial_bwrap_seccomp.py").write_bytes((scripts / "trial_bwrap_seccomp.py").read_bytes() + b"\n#")
         after = cap.fingerprint("1.0.0", scripts=scripts, bwrap="/nonexistent/bwrap")
         self.assertEqual([k for k in before if before[k] != after[k]], ["trial_bwrap_seccomp.py"])
         self.assertEqual(before["bwrap"], "absent")
+        # A component added or removed on either side counts as a change (union, not intersection).
+        registry = self.registry()
+        smaller = {k: v for k, v in self.now.items() if k != "arch"}
+        self.assertTrue(cap.gate("9.9.9", registry=registry, current=smaller))
+        self.assertTrue(cap.gate("9.9.9", registry=registry, current=dict(self.now, extra="x")))
 
     def test_incomplete_or_malformed_entries_make_the_registry_unusable(self):
         def drop(field):
@@ -90,7 +135,7 @@ class CapabilityTests(unittest.TestCase):
         cases = {f"sin {f}": self.registry(mutate=drop(f)) for f in cap.EVIDENCE_FIELDS}
         cases["aprobación sin el formato"] = self.registry(mutate=lambda d: d["capabilities"]["sealed_delivery"].update(approval="ok"))
         cases["evidencia en no verificada"] = self.registry(mutate=lambda d: d["capabilities"]["provider_channel"].update(approval=APPROVAL))
-        cases["capacidad desconocida"] = self.registry(mutate=lambda d: d["capabilities"].update(extra={"status": "verified"}))
+        cases["capacidad desconocida"] = self.registry(mutate=lambda d: d["capabilities"].update(extra={"status": "not_verified"}))
         cases["estado inválido"] = self.registry(mutate=lambda d: d["capabilities"]["sealed_delivery"].update(status="yes"))
         cases["autorización informal"] = self.registry(authorization="lo apruebo")
         cases["versión booleana"] = self.registry(mutate=lambda d: d.update(schema_version=True))

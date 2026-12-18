@@ -9,8 +9,10 @@ Starts no process (the bwrap binary is fingerprinted by reading it)."""
 import hashlib
 import json
 import os
-import shutil
+import platform
 from pathlib import Path
+
+import trial_bwrap_probe
 
 HERE = Path(__file__).resolve().parent
 REGISTRY = HERE / "agent_capabilities.json"
@@ -18,7 +20,11 @@ MANIFEST = HERE / "agent_manifest.json"
 # Code that defines the boundary, its profile and its security policies (seccomp).
 BOUNDARY_FILES = ("trial_bwrap_launcher.py", "trial_bwrap_agent_delivery.py", "trial_bwrap_anchor.py",
                   "trial_bwrap_anchor_mount.py", "trial_bwrap_probe.py", "trial_bwrap_sealed_copy.py",
-                  "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py")
+                  "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py", "trial_isolation.py")
+# Host policy the memfd delivery depends on (read, never executed); "absent" if not present.
+APPARMOR_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict"
+HOST_FACTS = {"apparmor_restrict_userns": "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+              "memfd_noexec": "/proc/sys/vm/memfd_noexec"}
 PREFLIGHT_REQUIRED = ("sealed_delivery", "network_blocked", "env_isolated", "ephemeral_home",
                       "descriptors_closed", "signal_termination", "resource_limits")
 # Tasks also need a mediated provider channel and non-personal authentication (D1, D2).
@@ -36,15 +42,28 @@ def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def fingerprint(agent_version, *, scripts=HERE, bwrap=None):
-    """Everything whose change invalidates a measurement, one named component each."""
-    bwrap = bwrap if bwrap is not None else shutil.which("bwrap")
+def _read(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return "absent"
+
+
+def fingerprint(agent_version, *, scripts=HERE, bwrap=None, host=None):
+    """Everything whose change invalidates a measurement, one named component each.
+    `bwrap` is the binary the launcher really executes, never one found through PATH."""
+    bwrap = bwrap if bwrap is not None else trial_bwrap_probe.BWRAP
     parts = {name: _sha(Path(scripts) / name) for name in BOUNDARY_FILES}
     parts["manifest"] = _sha(Path(scripts) / "agent_manifest.json")
     parts["kernel"] = os.uname().release
     parts["arch"] = os.uname().machine
-    real = os.path.realpath(bwrap) if bwrap else None
-    parts["bwrap"] = _sha(real) if real and os.path.isfile(real) else "absent"
+    parts["python"] = platform.python_version()
+    real = os.path.realpath(bwrap)
+    parts["bwrap"] = _sha(real) if os.path.isfile(real) else "absent"
+    for name, path in (host if host is not None else HOST_FACTS).items():
+        parts[name] = _read(path)
+    profile = os.path.realpath(APPARMOR_PROFILE)
+    parts["apparmor_profile"] = _sha(profile) if os.path.isfile(profile) else "absent"
     parts["agent_version"] = agent_version
     return parts
 

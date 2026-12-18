@@ -24,6 +24,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 
 import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
@@ -657,6 +658,131 @@ def production(*, fixture, info_fd=None):
     if type(fixture) is not SealedFixture:
         raise ValueError("Production requires a sealed fixture")
     return Boundary(LaunchSpec(fixture, info_fd), _gate=_GATE)
+
+
+# --- Agent profile (B01.5.1, RUNNER-BOUNDARY.md 4 and 5) --------------------
+# Specification only: no argv is derived and nothing is launched until the
+# sealed-memfd delivery of the executable exists (B01.5.2). The profile has
+# no free argv, no network, no caller environment and no variants.
+
+AGENT_PREFLIGHT = {"help": ("--help",), "version": ("--version",)}  # D8: closed list
+AGENT_HOME = "/home/agent"
+AGENT_ENV = (("CLAUDE_CONFIG_DIR", AGENT_HOME + "/.config/claude"), ("HOME", AGENT_HOME),
+             ("LANG", "C.UTF-8"), ("PATH", "/usr/bin:/bin"), ("TMPDIR", AGENT_HOME + "/tmp"))
+MAX_AGENT_BYTES = 512 * 1024 * 1024
+MAX_CONCURRENT_AGENTS = 1  # one 305 MiB sealed copy at a time; no reuse (D4)
+AGENT_LIMIT_CAPS = {"timeout_s": 120, "memory_bytes": 2 * 1024**3, "processes": 64,
+                    "output_bytes": 1024 * 1024, "home_bytes": 64 * 1024 * 1024}
+AGENT_LIMIT_MIN_MEMORY = 64 * 1024 * 1024
+_VERSION = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
+
+
+@dataclass(frozen=True)
+class AgentExecutable:
+    """A sealed, verified memfd holding the agent binary (delivery: B01.5.2)."""
+    fd: int
+    sha256: str
+    size: int
+    version: str
+
+    def __post_init__(self):
+        _fd(self.fd)
+        if (type(self.sha256) is not str or len(self.sha256) != 64
+                or not set(self.sha256) <= _HEX):
+            raise ValueError("Invalid executable digest")
+        if type(self.size) is not int or not 0 < self.size <= MAX_AGENT_BYTES:
+            raise ValueError("Invalid executable size")
+        if type(self.version) is not str or not _VERSION.fullmatch(self.version):
+            raise ValueError("Invalid executable version")
+
+
+@dataclass(frozen=True)
+class AgentLimits:
+    """Resource limits the runner enforces and the profile records."""
+    timeout_s: int = 30
+    memory_bytes: int = 1024**3
+    processes: int = 32
+    output_bytes: int = 256 * 1024
+    home_bytes: int = 16 * 1024 * 1024
+
+    def __post_init__(self):
+        for name, cap in AGENT_LIMIT_CAPS.items():
+            value = getattr(self, name)
+            floor = AGENT_LIMIT_MIN_MEMORY if name == "memory_bytes" else 1
+            if type(value) is not int or not floor <= value <= cap:
+                raise ValueError(f"Invalid limit {name}")
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    fixture: SealedFixture
+    executable: AgentExecutable
+    preflight: str
+    info_fd: int | None = None
+    limits: AgentLimits = AgentLimits()
+
+    def __post_init__(self):
+        if type(self.fixture) is not SealedFixture or self.fixture.target != "/atlas":
+            raise ValueError("The agent needs a sealed fixture mounted at /atlas")
+        if type(self.executable) is not AgentExecutable:
+            raise ValueError("Invalid agent executable")
+        if type(self.preflight) is not str or self.preflight not in AGENT_PREFLIGHT:
+            raise ValueError("Preflight outside the closed list")
+        if self.info_fd is not None:
+            _fd(self.info_fd)
+        if type(self.limits) is not AgentLimits:
+            raise ValueError("Invalid limits")
+        fds = self.descriptors()
+        if len(set(fds)) != len(fds):
+            raise ValueError("Descriptor used twice")
+
+    def descriptors(self):
+        found = [*self.fixture.descriptors(), self.executable.fd]
+        if self.info_fd is not None:
+            found.append(self.info_fd)
+        return tuple(found)
+
+
+class AgentBoundary:
+    """Immutable; created only by agent()."""
+    __slots__ = ("spec",)
+
+    def __init__(self, spec, *, _gate):
+        if _gate is not _GATE:
+            raise PermissionError("Boundary is built only through the launcher")
+        if type(spec) is not AgentSpec:
+            raise ValueError("Invalid agent spec")
+        object.__setattr__(self, "spec", spec)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("Boundary is immutable")
+
+    def __delattr__(self, name):
+        raise AttributeError("Boundary is immutable")
+
+    profile = property(lambda self: "agent:preflight")
+    argv = property(lambda self: AGENT_PREFLIGHT[self.spec.preflight])
+    env = property(lambda self: AGENT_ENV)
+    limits = property(lambda self: self.spec.limits)
+
+    def descriptors(self):
+        return self.spec.descriptors()
+
+    @property
+    def args(self):
+        raise NotImplementedError("Agent argv is derived in B01.5.2")
+
+
+def agent(*, fixture, executable, preflight, info_fd=None, limits=None):
+    """The only agent entry point: closed preflight, no network, fixed environment."""
+    return AgentBoundary(AgentSpec(fixture, executable, preflight, info_fd,
+                                   AgentLimits() if limits is None else limits), _gate=_GATE)
+
+
+def require_agent(boundary):
+    if type(boundary) is not AgentBoundary:
+        raise PermissionError("Only agent boundaries may be launched here")
+    return boundary
 
 
 def _experimental(spec, justification):

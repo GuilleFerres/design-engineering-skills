@@ -178,3 +178,15 @@ Cada criterio lleva el motivo de la decisión que lo exige. Ninguno se da por cu
 7. **D7.** `run` con `--confirm-isolation` y capacidades faltantes se niega con un motivo explícito. `prepare` sigue funcionando. Un test fija el comportamiento anterior de `prepare` para no regresar.
 8. **D8.** Un test demuestra que cualquier argv distinto de `--help` o `--version` se rechaza antes de lanzar, que el preflight no puede recibir prompt, skill ni tarea, y que no hay red, plugins, hooks ni MCP. La evidencia se registra en B16. El informe dice expresamente que no valida la ejecución real del agente.
 9. **Global.** La ejecución real de tareas sigue deshabilitada. Suite completa, `scripts/skills.py validate` y `scripts/acceptance.py` en verde. `main` no se toca.
+
+## 9. Registro de subfases
+
+- **B01.5.1 (2026-12-18).** Contrato de `launcher.agent()` en `scripts/trial_bwrap_launcher.py`, con 14 tests en `tests/test_trial_bwrap_agent_contract.py` (RED observado: 11 errores por `agent` inexistente; GREEN 14/14; suite completa 571/571).
+  - `agent(*, fixture, executable, preflight, info_fd=None, limits=None)` no admite argv libre, entorno, variantes, red, HOME ni cwd (TypeError).
+  - `preflight` solo puede ser `help` o `version` (D8), que se traducen a `--help` y `--version`. No existe modo de tarea.
+  - `AgentExecutable(fd, sha256, size, version)` valida descriptor, hash de 64 hex, tamaño hasta 512 MiB y versión `N.N.N`. La comprobación de sellos y del hash contra el manifiesto es de B01.5.2.
+  - `AgentLimits` fija tiempo, memoria, procesos, salida y tamaño del tmpfs de HOME, con máximos; `MAX_CONCURRENT_AGENTS = 1`. Los aplica el runner en B01.5.3.
+  - Entorno fijo por lista positiva (`AGENT_ENV`), fixture en `/atlas` y descriptores distintos.
+  - `AgentBoundary` es inmutable y solo se crea con la llave privada del módulo. `require_production` lo rechaza y `require_agent` rechaza lo demás. `args` lanza `NotImplementedError` hasta B01.5.2: no se deriva argv ni se lanza nada.
+  - Sin cambios en `production()`, las variantes experimentales ni `claude_trials.py`.
+

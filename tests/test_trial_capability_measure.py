@@ -39,6 +39,9 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(r["network_blocked"]["observed"]["inside_interfaces"], ["lo"])
         self.assertEqual(r["env_isolated"]["observed"]["inside_env_keys"], sorted(k for k, _ in measure.launcher.AGENT_ENV))
         self.assertEqual(r["ephemeral_home"]["observed"]["host_home_visible"], False)
+        self.assertEqual(r["ephemeral_home"]["observed"]["home_mount"], ["tmpfs", "tmpfs"])
+        self.assertEqual(r["sealed_delivery"]["observed"]["in_sandbox_digest_mismatch_exit"], measure.launcher.AGENT_EXIT_DIGEST)
+        self.assertIn("does not validate real agent execution", self.report["disclaimer"])
         self.assertEqual(r["resource_limits"]["observed"]["not_enforced"], ["processes"])
         self.assertEqual(r["signal_termination"]["observed"]["leftover"], 0)
 

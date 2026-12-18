@@ -225,6 +225,9 @@ class RunnerBoundarySignalTests(unittest.TestCase):
                 self.assertRegex(ran[f"{stream}_sha256"], "^[0-9a-f]{64}$")
                 self.assertIsInstance(ran[f"{stream}_bytes"], int)
             self.assertGreater(ran["stdout_bytes"], 0)
+        self.assertEqual(r["preflight"]["boundary"]["version"]["stdout_sha256"],
+                         skills.sha(b"9.9.9 (synthetic)\n"))
+        self.assertEqual(r["preflight"]["boundary"]["version"]["stdout_bytes"], len(b"9.9.9 (synthetic)\n"))
         self.assertNotEqual(r["preflight"]["boundary"]["help"]["stdout_sha256"],
                             r["preflight"]["boundary"]["version"]["stdout_sha256"])
         # D3 (dynamic): the only processes the runner started are git and Bubblewrap.

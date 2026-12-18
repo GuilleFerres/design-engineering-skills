@@ -50,6 +50,11 @@ try:
 except OSError as exc:
     out["home_write"] = "failed:%%s" %% exc.errno
 out["host_home_visible"] = os.path.exists(mode[2])
+out["home_mount"] = None
+for line in open("/proc/self/mountinfo"):
+    f = line.split()
+    if f[4] == home:
+        out["home_mount"] = [f[f.index("-") + 1], f[f.index("-") + 2]]  # fstype, source
 try:
     with open(os.path.join(home, "fill"), "wb") as f:
         for _ in range(64):
@@ -137,11 +142,14 @@ def measure(scratch):
         probe_ok = run["returncode"] == 0 and not run["timed_out"]
         with open("/dev/null") as extra:
             host = _host(agent, mode, scratch, extra_fd=extra.fileno())
+        tamper = _digest_check_fires(agent, manifest, scratch)
         results["sealed_delivery"] = {
             "passed": probe_ok and run["executable_sha256"] == manifest["agents"][VERSION]["sha256"]
-                      and inside["exe_writable"] is False,
+                      and inside["exe_writable"] is False
+                      and tamper["returncode"] == launcher.AGENT_EXIT_DIGEST and tamper["stdout"] == "",
             "negative_control": _tampered_manifest_is_refused(agent, manifest, scratch),
-            "observed": {"profile": run["profile"], "exe_writable": inside["exe_writable"]}}
+            "observed": {"profile": run["profile"], "exe_writable": inside["exe_writable"],
+                         "in_sandbox_digest_mismatch_exit": tamper["returncode"]}}
         results["network_blocked"] = {
             "passed": probe_ok and inside["connect"].startswith("failed") and inside["interfaces"] in (["lo"], []),
             "negative_control": host["connect"] == "connected" and len(host["interfaces"]) > 1,
@@ -153,9 +161,11 @@ def measure(scratch):
             "observed": {"inside_env_keys": sorted(inside["env"])}}
         results["ephemeral_home"] = {
             "passed": probe_ok and inside["home_write"] == "ok" and not inside["host_home_visible"]
+                      and inside["home_mount"] == ["tmpfs", "tmpfs"]  # a bind of host data would show its device
                       and not Path(launcher.AGENT_HOME, "marker").exists(),
             "negative_control": host["host_home_visible"] and (scratch / "hosthome" / "marker").exists(),
-            "observed": {"home_write": inside["home_write"], "host_home_visible": inside["host_home_visible"]}}
+            "observed": {"home_write": inside["home_write"], "host_home_visible": inside["host_home_visible"],
+                         "home_mount": inside["home_mount"]}}
         results["descriptors_closed"] = {
             "passed": probe_ok and set(inside["fds"]) <= {0, 1, 2, 3},  # 3 is the listing fd itself
             "negative_control": len(set(host["fds"]) - {0, 1, 2}) > 1,
@@ -166,6 +176,18 @@ def measure(scratch):
         listener.close()
         os.environ.pop(SENTINEL, None)
     return results
+
+
+def _digest_check_fires(agent, manifest, scratch):
+    """D4 condition 4 inside the sandbox: the same sealed copy launched with a digest that does not
+    match must stop at the bootstrap (exit 97) before running anything."""
+    with delivery.delivered(agent, VERSION, manifest=manifest) as exe, \
+            launcher.synthetic_fixture(Path(scratch) / "fxtamper", {"MODE": b"probe 1 x", "README.txt": b"s\n"}) as fx:
+        wrong = launcher._mint_executable(exe.fd, "0" * 64, exe.size, exe.version)
+        try:
+            return launcher.run_preflight(launcher.agent(fixture=fx, executable=wrong, preflight="help"))
+        finally:
+            launcher._retire_executable(wrong)
 
 
 def _tampered_manifest_is_refused(agent, manifest, scratch):
@@ -195,6 +217,7 @@ def _termination(agent, manifest, scratch):
     started = time.monotonic()
     run = _inside(agent, manifest, "hang", scratch, limits=launcher.AgentLimits(timeout_s=2))
     elapsed = time.monotonic() - started
+    time.sleep(0.5)  # let the kernel reap the group before counting
     after = _processes_with("/agent/claude")
     # Negative control: the detector does see a live process carrying the tag.
     live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "/agent/claude"])
@@ -220,6 +243,7 @@ def report(scratch):
     results = measure(scratch)
     body = {"schema_version": 1, "stage": "A", "host": host_facts(), "fingerprint": cap.fingerprint(VERSION),
             "results": results,
+            "disclaimer": "Synthetic substitute only: this does not validate real agent execution (D8).",
             "all_passed": all(r["passed"] and r["negative_control"] for r in results.values()),
             "missing_required": sorted(set(cap.PREFLIGHT_REQUIRED) - set(results))}
     return body

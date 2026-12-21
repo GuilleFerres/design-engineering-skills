@@ -45,7 +45,7 @@ Plan de la ronda del punto de control (aprobado el 2026-12-21, orden de la decis
 Ronda 3 (aprobada el 2026-12-21; orden 1-8 de la decisión). Ruta: inline (los sandboxes no admiten paralelismo por el candado de entrega).
 
 - T14 [S18] Tres commits del trabajo de la ronda 2. Estado: pendiente.
-- T15 [S13] Mismo UID, opción B acotada (modo 0100 con el sustituto; integridad equivalente; ciclo completo; host→agente frente a agente→host). Fin: memo con decisión o con A/C. Estado: pendiente.
+- T15 [S13] Mismo UID, opción B acotada. Estado: investigación hecha el 2026-12-21 (sección 5.14, E1-E4). Alternativa de integridad E4 propuesta, NO implementada; residual NO aceptado; sealed_delivery sigue bloqueada; decisión A/E4/C pendiente.
 - T16 [S14] Límites con systemd-run solo para bwrap, con guarda que verifica antes del agente, digest, fail-closed y barrido de scopes huérfanos. Riesgo: ítems 2, 4 y 5. Estado: pendiente.
 - T17 [S15] Señales en claude_preflight.py: interrupted, registro de inicio, recuperación. Estado: pendiente.
 - T18 [S16] F1-F3 y fuga del test. Estado: pendiente.

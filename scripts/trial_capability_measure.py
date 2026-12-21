@@ -78,6 +78,9 @@ try:
     open(sys.argv[0], "ab"); out["exe_writable"] = True
 except OSError:
     out["exe_writable"] = False
+out["exe_mode"] = os.stat(sys.argv[0]).st_mode & 0o7777
+out["exe_size"] = os.stat(sys.argv[0]).st_size
+out["home_mode"] = os.stat(home).st_mode & 0o7777
 import hashlib
 out["exe_sha256"] = hashlib.sha256(open(sys.argv[0], "rb").read()).hexdigest()
 print(json.dumps(out))
@@ -121,11 +124,51 @@ def _host(path, mode, scratch, extra_fd=None):
     (Path(scratch) / "hostmode").write_text(mode)
     done = subprocess.run([sys.executable, str(path)], env=env, capture_output=True, text=True, timeout=30,
                           pass_fds=(extra_fd,) if extra_fd is not None else ())
-    return json.loads(done.stdout)
+    return _parse({"stdout": done.stdout})   # F3: an unreadable host probe reads red, it never raises
+
+
+# What a probe that did not report looks like: every capability that depends on it must read red, never raise.
+FAILED_PROBE = {"env": {}, "uid": -1, "fds": [-1], "interfaces": ["?"], "connect": "unknown", "home_start": None,
+                "home_write": "unknown", "host_home_visible": True, "home_mount": None, "agent_mount": None,
+                "config_same_mount": False, "tmpfs_fill": "unknown", "mmap_big": "unknown", "exe_writable": None,
+                "exe_sha256": "", "exe_mode": None, "exe_size": None, "home_mode": None, "probe_failed": True}
 
 
 def _parse(result):
-    return json.loads(result["stdout"])
+    """The probe's report, or FAILED_PROBE when it did not print one (F3: this must fail closed, not crash)."""
+    try:
+        report = json.loads(result["stdout"])
+    except ValueError:
+        return dict(FAILED_PROBE)
+    return report if isinstance(report, dict) and "exe_sha256" in report else dict(FAILED_PROBE)
+
+
+def _home_mount_ok(mount, host_devices, home_bytes):
+    """A fresh tmpfs of the size we asked for. A bind of host data (even of a host tmpfs such as /dev/shm)
+    shows a device the host also lists and a sub-directory root; a fresh tmpfs has neither."""
+    mount = mount or {}
+    return ((mount.get("fstype"), mount.get("source"), mount.get("root")) == ("tmpfs", "tmpfs", "/")
+            and mount.get("dev") not in host_devices and f"size={home_bytes // 1024}k" in mount.get("super", []))
+
+
+def _agent_mount_ok(mount, size):
+    """The read-only copy lives on its own tmpfs of exactly the page-aligned size of the executable (F1)."""
+    mount = mount or {}
+    return ("ro" in mount.get("opts", []) and mount.get("fstype") == "tmpfs"
+            and f"size={launcher.page_aligned(size) // 1024}k" in mount.get("super", []))
+
+
+def _home_controls(good, host_devices, home_bytes):
+    """Negative control of the HOME mount check (F2): the real description is accepted and each way a mount can
+    stop being a fresh, bounded, private tmpfs is rejected, so every clause of the check is exercised."""
+    some_host_device = next(iter(host_devices), "0:0")
+    broken = {"host device": {**good, "dev": some_host_device}, "sub-directory root": {**good, "root": "/data"},
+              "not tmpfs": {**good, "fstype": "ext4"}, "not a tmpfs source": {**good, "source": "/dev/sda1"},
+              "no size": {**good, "super": [x for x in good["super"] if not x.startswith("size=")]},
+              "wrong size": {**good, "super": [x if not x.startswith("size=") else "size=1k" for x in good["super"]]},
+              "missing": None}
+    return {"accepts_real": _home_mount_ok(good, host_devices, home_bytes),
+            "rejected": {name: not _home_mount_ok(mount, host_devices, home_bytes) for name, mount in broken.items()}}
 
 
 def _processes_with(tag):
@@ -168,12 +211,14 @@ def measure(scratch):
                       and run["executable_sha256"] == inside["exe_sha256"]
                       and all(seals.values())                                  # write, grow, shrink and seal refused
                       and inside["exe_writable"] is False
-                      and "ro" in agent_mount.get("opts", [])  # the mount flag; the superblock stays rw
+                      and inside["exe_mode"] == 0o500                           # F1: not just "not writable"
+                      and _agent_mount_ok(agent_mount, inside["exe_size"] or 0)  # F1: ro flag, tmpfs and its size
                       and tamper["returncode"] == launcher.AGENT_EXIT_DIGEST and tamper["stdout"] == ""
                       and "agent digest mismatch" in tamper["stderr"],
             "negative_control": _tampered_manifest_is_refused(agent, manifest, scratch)
                                 and _unsealed_control_is_detected(),
             "observed": {"profile": run["profile"], "exe_writable": inside["exe_writable"],
+                         "exe_mode": inside["exe_mode"], "agent_mount": agent_mount,
                          "seals_refused": seals, "agent_mount_ro": "ro" in agent_mount.get("opts", []),
                          "in_sandbox_sha256_matches_manifest": inside["exe_sha256"] == manifest["agents"][VERSION]["sha256"],
                          "in_sandbox_digest_mismatch_exit": tamper["returncode"]}}
@@ -187,17 +232,18 @@ def measure(scratch):
             "negative_control": SENTINEL in host["env"],
             "observed": {"inside_env_keys": sorted(inside["env"])}}
         home_mount = inside["home_mount"] or {}
+        home_controls = (_home_controls(home_mount, _host_devices(), launcher.AgentLimits().home_bytes)
+                         if home_mount else {"accepts_real": False, "rejected": {"no mount": False}})
         results["ephemeral_home"] = {
             "passed": probe_ok and inside["home_write"] == "ok" and not inside["host_home_visible"]
-                      and (home_mount.get("fstype"), home_mount.get("source"), home_mount.get("root")) == ("tmpfs", "tmpfs", "/")
-                      # A bind of host data (even of a host tmpfs such as /dev/shm) shows a device the host also lists
-                      # and a sub-directory root; a fresh tmpfs has neither and the size we asked for.
-                      and home_mount.get("dev") not in _host_devices()
-                      and f"size={launcher.AgentLimits().home_bytes // 1024}k" in home_mount.get("super", [])
+                      and _home_mount_ok(home_mount, _host_devices(), launcher.AgentLimits().home_bytes)
+                      and inside["home_mode"] == 0o700                          # F1
                       and inside["home_start"] == [".config", "tmp"] and inside["config_same_mount"] is True
                       and not Path(launcher.AGENT_HOME, "marker").exists(),
-            "negative_control": host["host_home_visible"] and (scratch / "hosthome" / "marker").exists(),
+            "negative_control": host["host_home_visible"] and (scratch / "hosthome" / "marker").exists()
+                                and home_controls["accepts_real"] and all(home_controls["rejected"].values()),
             "observed": {"home_write": inside["home_write"], "host_home_visible": inside["host_home_visible"],
+                         "home_mode": inside["home_mode"], "home_mount_controls": home_controls,
                          "home_mount": inside["home_mount"], "home_start": inside["home_start"],
                          "config_same_mount": inside["config_same_mount"]}}
         results["descriptors_closed"] = {

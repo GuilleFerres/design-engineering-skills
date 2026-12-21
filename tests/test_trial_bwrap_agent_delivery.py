@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -305,6 +306,8 @@ class ProvenanceAndLockTests(unittest.TestCase):
 
     def test_only_one_agent_across_processes(self):
         syn = Synthetic(self)
+        other_tmp = tempfile.mkdtemp(prefix="des-other-tmp-")     # another TMPDIR; removed afterwards (it leaked before)
+        self.addCleanup(shutil.rmtree, other_tmp, True)
         holder = subprocess.Popen(
             [sys.executable, "-c",
              "import sys; sys.path.insert(0, %r)\n"
@@ -314,7 +317,7 @@ class ProvenanceAndLockTests(unittest.TestCase):
              "    print('held', flush=True); sys.stdin.readline()\n"
              % (str(SCRIPTS), syn.manifest, str(syn.path), syn.version)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-            env=dict(os.environ, TMPDIR=tempfile.mkdtemp(prefix="des-other-tmp-")))  # another TMPDIR
+            env=dict(os.environ, TMPDIR=other_tmp))
         self.addCleanup(holder.wait)
         self.addCleanup(holder.stdin.close)
         self.assertEqual(holder.stdout.readline().strip(), "held")

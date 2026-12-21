@@ -615,3 +615,20 @@ La corrección sigue la regla de una tanda y una comprobación: no se hará un s
 ### 5.20 T22: decisión del mismo UID, opción A acotada (2026-12-21, ronda 4)
 
 El usuario eligió la opción A con una frontera de confianza explícita: se protege al host frente a un agente malicioso o comprometido; son confiables el host, el runner, el administrador y los procesos externos que el agente no controla; quedan fuera los procesos host maliciosos independientes del mismo UID y `root`. La exclusión **no** cubre procesos que el agente pueda crear, controlar o alcanzar por un canal. No se adopta E4, no se debilita la comprobación del hash, se conservan las protecciones y no se sigue investigando la ventana del supervisor salvo que exista una vía desde el agente. `sealed_delivery` no se presenta como protección frente a un host comprometido, y esta decisión no autoriza promoverla. El ADR completo, con la tabla de confianza, las siete propiedades que hay que demostrar, los riesgos R1 a R6 y la hoja de ruta de aislamiento reforzado (usuarios independientes o VM), está en `ADR-0001-same-uid-trust-boundary.md`. Los residuales de 5.11 y 5.14 pasan de «no aceptados» a «aceptados con ese alcance».
+
+### 5.21 T23: qué alcanza el agente y sus descendientes, demostrado (A2 conforme al ADR-0001; 2026-12-21)
+
+`tests/test_trial_agent_reach.py` (7 tests, ~1 s, usa el scope y se salta si no existe) ejecuta una sonda sintética dos veces, como agente y como descendiente que hizo `setsid`, y la misma sonda sin confinar como **control negativo** (si el control no viera lo contrario en el host, los resultados de dentro no probarían nada).
+
+| Propiedad del ADR | Resultado dentro de la frontera | Control en el host |
+|---|---|---|
+| 1. Procesos del host | `kill(pid, 0)` al runner, a su padre y al gestor de systemd del usuario: `ESRCH`; `/proc` solo muestra pids del sandbox | los tres existen |
+| 2. Red y canales | conexión al listener de loopback del host, a una IP externa y a los sockets del bus de usuario, `systemd/private`, el bus del sistema y los abstractos: todas fallan; sin `XDG_RUNTIME_DIR` ni `DBUS_*`; sin `/run` | el listener y algún socket del bus responden |
+| 3. Descriptores | ninguno ≥ 3 | — |
+| 4. Sistema de ficheros | la raíz es un tmpfs privado; `/usr`, `/etc`, `/var` y `/opt` no son escribibles; lo escrito en `/` y `/home` no aparece en el host; el directorio del test no es visible | el directorio es visible |
+| 5. Límites y cgroup | no se puede subir `RLIMIT_AS`, abrir para escribir `memory.max`, `pids.max`, `cpu.max` ni `cgroup.procs`, ni `setns` al espacio de usuario de `init` | — |
+| 6. Privilegios | `CapEff` = 0, `NoNewPrivs` = 1, seccomp activo, `setuid(0)` falla | — |
+
+Esto se suma a `test_the_agent_cannot_reach_or_change_its_scope` (5.15: sin cgroupfs, sin montar cgroup2, sin crear un espacio de nombres de cgroup, `/proc/self/cgroup` de solo lectura).
+
+**Alcance exacto de la garantía.** Se demuestra desde dentro con una sonda sintética y el perfil actual, en este host. No se demuestra frente a un proceso del mismo UID que ya esté fuera del sandbox y actúe por su cuenta (R1 y R2 del ADR), ni en otros hosts o versiones de systemd, ni con el binario real (que podría usar syscalls que la sonda no ejerce). La propiedad 7 (terminación) la cubren los tests de 5.13, 5.15 y 5.19.

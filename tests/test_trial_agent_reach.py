@@ -32,6 +32,7 @@ PROBE = textwrap.dedent('''\
     OWN = set()
     HOST_PIDS = @PIDS@
     PORT = @PORT@
+    VSOCK_PORT = @VPORT@
     UID = os.getuid()
     BUS_PATHS = ["/run/user/%d/bus" % UID, "/run/user/%d/systemd/private" % UID, "/run/systemd/private",
                  "/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"]
@@ -46,6 +47,23 @@ PROBE = textwrap.dedent('''\
             return error.errno
         finally:
             s.close()
+
+    def vsock():
+        result = {"socket": 0, "connect": {}}
+        for cid in (1, 2):                   # VMADDR_CID_LOCAL and VMADDR_CID_HOST
+            try:
+                s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            except OSError as error:
+                result["socket"] = error.errno
+                continue
+            s.settimeout(1)
+            try:
+                result["connect"][str(cid)] = s.connect_ex((cid, VSOCK_PORT))
+            except OSError as error:
+                result["connect"][str(cid)] = error.errno
+            finally:
+                s.close()
+        return result
 
     def can_write(path):
         try:
@@ -77,6 +95,7 @@ PROBE = textwrap.dedent('''\
         out["proc_pids"] = sorted(int(n) for n in os.listdir("/proc") if n.isdigit())
         out["unix_sockets"] = {p: connect(socket.AF_UNIX, p) for p in BUS_PATHS + ABSTRACT}
         out["loopback_host_listener"] = connect(socket.AF_INET, ("127.0.0.1", PORT))
+        out["vsock"] = vsock()
         out["external_ip"] = connect(socket.AF_INET, ("192.0.2.1", 53))
         out["open_fds"] = []
         for n in os.listdir("/proc/self/fd"):
@@ -148,10 +167,18 @@ class AgentReachTests(unittest.TestCase):
         cls.listener = socket.socket()
         cls.listener.bind(("127.0.0.1", 0))
         cls.listener.listen(5)
+        cls.vsock_listener = None
+        try:
+            cls.vsock_listener = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            cls.vsock_listener.bind((socket.VMADDR_CID_ANY, socket.VMADDR_PORT_ANY))
+            cls.vsock_listener.listen(5)
+            cls.vsock_port = cls.vsock_listener.getsockname()[1]
+        except (OSError, AttributeError):
+            cls.vsock_listener, cls.vsock_port = None, 1       # no vsock transport on this host
         pids = [os.getpid(), os.getppid(), manager_pid()]
         cls.pids = [p for p in pids if p > 1000]
         assert len(cls.pids) == 3, pids         # the runner, its parent and the user manager are all real host processes
-        source = (PROBE.replace("@PIDS@", repr(cls.pids)).replace("@PORT@", str(cls.listener.getsockname()[1]))
+        source = (PROBE.replace("@PIDS@", repr(cls.pids)).replace("@PORT@", str(cls.listener.getsockname()[1])).replace("@VPORT@", str(cls.vsock_port))
                   .replace("@UNIQ@", "x").replace("@HOSTDIR@", str(cls.tmp)))
         path = cls.tmp / "versions" / "9.9.9"
         path.parent.mkdir()
@@ -159,12 +186,23 @@ class AgentReachTests(unittest.TestCase):
         path.chmod(0o755)
         done = measure._inside(path, measure._manifest(path), "x", cls.tmp, limits=launcher.AgentLimits(timeout_s=20))
         cls.inside = json.loads(done["stdout"])
+        cls.vsock_accepted_from_the_sandbox = 0        # counted before the unconfined control connects
+        if cls.vsock_listener is not None:
+            cls.vsock_listener.settimeout(0.3)
+            try:
+                while True:
+                    cls.vsock_listener.accept()[0].close()
+                    cls.vsock_accepted_from_the_sandbox += 1
+            except OSError:
+                pass
         control = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=30)
         cls.host = json.loads(control.stdout)["agent"]
 
     @classmethod
     def tearDownClass(cls):
         cls.listener.close()
+        if cls.vsock_listener is not None:
+            cls.vsock_listener.close()
         __import__("shutil").rmtree(cls.tmp, True)
 
     def each(self):
@@ -196,6 +234,18 @@ class AgentReachTests(unittest.TestCase):
                 self.assertNotEqual(code, 0, (who, path))
             self.assertEqual(out["env_has_bus"], [], who)
             self.assertFalse(out["run_exists"], who)
+
+    def test_control_unconfined_the_same_probe_reaches_a_host_vsock_listener(self):
+        if self.vsock_listener is None:
+            self.skipTest("this host has no vsock transport to listen on")
+        self.assertEqual(self.host["vsock"]["socket"], 0)
+        self.assertIn(0, self.host["vsock"]["connect"].values(), self.host["vsock"])
+
+    def test_the_agent_cannot_open_an_af_vsock_socket_and_so_cannot_reach_host_processes_through_it(self):
+        for who, out in self.each():
+            self.assertEqual(out["vsock"]["socket"], 1, (who, out["vsock"]))          # EPERM from the seccomp filter
+            self.assertEqual(out["vsock"]["connect"], {}, who)
+        self.assertEqual(self.vsock_accepted_from_the_sandbox, 0, "a host vsock listener received a connection from the sandbox")
 
     # --- 3. inherited descriptors ---------------------------------------------------------------------------------
     def test_the_agent_inherits_no_descriptors_beyond_the_standard_ones(self):

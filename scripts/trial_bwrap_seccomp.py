@@ -29,6 +29,11 @@ RET_EPERM = 0x00050000 | errno.EPERM
 LD_ABS, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
 OFFSET_NR, OFFSET_ARCH, OFFSET_ARG0, OFFSET_ARG1 = 0, 4, 16, 24
 IOCTL, PERSONALITY = 16, 135
+SOCKET, SOCKETPAIR = 41, 53
+# socket() and socketpair() are allowed only for these families: UNIX, INET, INET6 and NETLINK. Every other family is
+# refused, because some are NOT scoped by the network namespace and would reach the host (AF_VSOCK reaches host
+# processes through the vsock transport; AF_BLUETOOTH reaches host devices). ADR-0001, property 2.
+ALLOWED_FAMILIES = {"AF_UNIX": 1, "AF_INET": 2, "AF_INET6": 10, "AF_NETLINK": 16}
 DENIED_IOCTLS = {"TIOCSTI": 0x5412, "TIOCLINUX": 0x541C}
 ALLOWED_PERSONALITIES = (0x0, 0xFFFFFFFF)
 # x86_64 syscall numbers.
@@ -83,12 +88,17 @@ def program():
         (JGE, X32_SYSCALL_BIT, "deny", None),
         (JEQ, IOCTL, "ioctl", None),
         (JEQ, PERSONALITY, "personality", None),
+        (JEQ, SOCKET, "socket", None),
+        (JEQ, SOCKETPAIR, "socket", None),
     ]
     body += [(JEQ, nr, "deny", None) for nr in sorted(DENIED.values())]
     body += [(RET, RET_ALLOW, None, None), "ioctl", (LD_ABS, OFFSET_ARG1, None, None)]
     body += [(JEQ, value, "deny", None) for value in DENIED_IOCTLS.values()]
     body += [(RET, RET_ALLOW, None, None), "personality", (LD_ABS, OFFSET_ARG0, None, None)]
     body += [(JEQ, value, "allow", None) for value in ALLOWED_PERSONALITIES]
+    body += [(RET, RET_EPERM, None, None)]    # a personality that is not allowed
+    body += ["socket", (LD_ABS, OFFSET_ARG0, None, None)]
+    body += [(JEQ, value, "allow", None) for value in ALLOWED_FAMILIES.values()]
     body += ["deny", (RET, RET_EPERM, None, None), "allow", (RET, RET_ALLOW, None, None)]
     return assemble(body)
 
@@ -165,14 +175,24 @@ out = {
     "ioctl_other": call(16, -1, 0x5401, 0),
     "personality_query": call(135, 0xffffffff),
     "personality_change": call(135, 0x0040000),
+    "socket_vsock": call(41, 40, 1, 0),
+    "socket_bluetooth": call(41, 31, 1, 0),
+    "socketpair_vsock": call(53, 40, 1, 0, 0),
+    "socket_unix": call(41, 1, 1, 0),
+    "socket_inet": call(41, 2, 1, 0),
+    "socket_inet6": call(41, 10, 1, 0),
+    "socket_netlink": call(41, 16, 3, 0),
+    "socketpair_unix": call(53, 1, 1, 0, 0),
 }
 out["seccomp_status"] = [l.split()[1] for l in open("/proc/self/status") if l.startswith("Seccomp:")][0]
 child.kill()
 child.wait()
 print(json.dumps(out, sort_keys=True))
 '''
-DENIED_CALLS = tuple(DENIED) + ("ioctl_TIOCSTI", "ioctl_TIOCLINUX", "personality_change")
-ALLOWED_CALLS = ("ioctl_other", "personality_query")
+DENIED_CALLS = tuple(DENIED) + ("ioctl_TIOCSTI", "ioctl_TIOCLINUX", "personality_change",
+                                "socket_vsock", "socket_bluetooth", "socketpair_vsock")
+ALLOWED_CALLS = ("ioctl_other", "personality_query", "socket_unix", "socket_inet", "socket_inet6", "socket_netlink",
+                 "socketpair_unix")
 # Calls whose unfiltered result on this host is not EPERM, so EPERM under
 # the filter is attributable to it. The rest are already refused by the
 # kernel for lack of capabilities and cannot be told apart by errno.
@@ -180,7 +200,8 @@ DISCRIMINATING = ("ptrace", "process_vm_readv", "process_vm_writev", "bpf",
                   "perf_event_open", "userfaultfd", "keyctl", "add_key",
                   "request_key", "mount", "umount2", "pivot_root", "open_tree",
                   "fsconfig", "mount_setattr", "setns", "ioctl_TIOCSTI",
-                  "ioctl_TIOCLINUX", "personality_change")
+                  "ioctl_TIOCLINUX", "personality_change", "socket_vsock", "socket_bluetooth",
+                  "socketpair_vsock")
 RESULTS = frozenset(DENIED_CALLS + ALLOWED_CALLS + ("seccomp_status",))
 
 

@@ -66,8 +66,8 @@ Ronda 3 (aprobada el 2026-12-21; orden 1-8 de la decisión). Ruta: inline (los s
 - T25 [S23] Test de red intermitente: presupuesto 30 ejecuciones del test aislado más 5 de la suite del módulo; fin al reproducir o al agotar el presupuesto. Independiente. Estado: hecho el 2026-12-21 (sección 5.23): causa ambiental, detector sensible, frontera no implicada; emisor sin identificar; detector sin tocar.
 - T26 [S25] Clasificación de mutantes de 5.19, correcciones de seguridad, hermeticidad de orphan_scopes(), ResourceWarning. Depende de T23, T24. Estado: hecho el 2026-12-21 (sección 5.24; commit 401faad): mutantes clasificados y corregidos, orphan_scopes() hermético, ResourceWarning corregido. Pendiente de verificación independiente (T28).
 - T27 [S24] STATUS de revisión nativa y Engram. Estado: hecho (STATUS consultado: acción start, requiere consentimiento; no iniciado. Engram 483/484/485 juzgadas not_conflict).
-- T28 [S25] Verificación independiente de T20 y de T22-T26. Depende de T26. Estado: verificador lanzado sobre 8a99dcd (solo lectura, copia).
-- T29 [S19-S25] Informe final con propuesta exacta de remedición. Detenerse. Depende de T28. Estado: pendiente.
+- T28 [S25] Verificación independiente de T20 y de T22-T26. Depende de T26. Estado: hecho el 2026-12-21 (sección 5.25). B FAIL por AF_VSOCK (alto, dentro del alcance), corregido en 37b382a con recheck propio; otras correcciones en 09706da; residuales declarados.
+- T29 [S19-S25] Informe final con propuesta exacta de remedición. Detenerse. Depende de T28. Estado: informe presentado al usuario; detenido a la espera de su autorización.
 
 ## Log
 

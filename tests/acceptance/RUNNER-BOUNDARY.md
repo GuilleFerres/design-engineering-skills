@@ -611,3 +611,7 @@ Un verificador de solo lectura trabajó sobre una copia de `468dfe3` (sin Claude
 
 La corrección sigue la regla de una tanda y una comprobación: no se hará un segundo barrido completo. Los mutantes y límites de la lista anterior quedan como riesgo residual para decisión del usuario.
 
+
+### 5.20 T22: decisión del mismo UID, opción A acotada (2026-12-21, ronda 4)
+
+El usuario eligió la opción A con una frontera de confianza explícita: se protege al host frente a un agente malicioso o comprometido; son confiables el host, el runner, el administrador y los procesos externos que el agente no controla; quedan fuera los procesos host maliciosos independientes del mismo UID y `root`. La exclusión **no** cubre procesos que el agente pueda crear, controlar o alcanzar por un canal. No se adopta E4, no se debilita la comprobación del hash, se conservan las protecciones y no se sigue investigando la ventana del supervisor salvo que exista una vía desde el agente. `sealed_delivery` no se presenta como protección frente a un host comprometido, y esta decisión no autoriza promoverla. El ADR completo, con la tabla de confianza, las siete propiedades que hay que demostrar, los riesgos R1 a R6 y la hoja de ruta de aislamiento reforzado (usuarios independientes o VM), está en `ADR-0001-same-uid-trust-boundary.md`. Los residuales de 5.11 y 5.14 pasan de «no aceptados» a «aceptados con ese alcance».

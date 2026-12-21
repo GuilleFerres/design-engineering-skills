@@ -632,3 +632,63 @@ El usuario eligió la opción A con una frontera de confianza explícita: se pro
 Esto se suma a `test_the_agent_cannot_reach_or_change_its_scope` (5.15: sin cgroupfs, sin montar cgroup2, sin crear un espacio de nombres de cgroup, `/proc/self/cgroup` de solo lectura).
 
 **Alcance exacto de la garantía.** Se demuestra desde dentro con una sonda sintética y el perfil actual, en este host. No se demuestra frente a un proceso del mismo UID que ya esté fuera del sandbox y actúe por su cuenta (R1 y R2 del ADR), ni en otros hosts o versiones de systemd, ni con el binario real (que podría usar syscalls que la sonda no ejerce). La propiedad 7 (terminación) la cubren los tests de 5.13, 5.15 y 5.19.
+
+### 5.22 T24: evidencias en el `gate`, referencia externa del hash de cabeza, recuperación y filtro de secretos (2026-12-21, ronda 4)
+
+**`gate` y `evidence.locate`.** Cada capacidad `verified` exige ahora, además de lo anterior, `trial_evidence.check_citation`: el almacén es consistente (y coincide con la referencia externa si existe), el informe citado por `evidence_sha256` está en `promotable`, y su `binding.json` dice lo mismo que el registro sobre huella, perfiles y perfil de referencia, con árbol limpio, hashes de los detectores iguales a los actuales y un commit que es ancestro de `HEAD`. Cualquier fallo es una razón de bloqueo (`Evidencia no verificable (...)`); si no hay almacén, no se acepta nada. El registro de capacidades no se modifica. Entorno: la huella del registro ya incluye kernel, arquitectura, Python, `bwrap`, hechos del host y AppArmor, y el binding repite el entorno; por eso la correspondencia con el entorno actual la da la comparación huella-registro-huella-actual que ya hacía el `gate`.
+
+**Referencia externa.** `anchor_record()` (o `python3 scripts/trial_evidence.py anchor`) da `{seq, head, at}`: la longitud y el hash de la última línea del índice. Si `$DES_EVIDENCE_ANCHOR` apunta a un fichero absoluto fuera del almacén y del repositorio, cada `write` añade ahí el nuevo registro (0600, `O_APPEND`, `fsync`, sin seguir enlaces) y `verify`, `locate` y el `gate` exigen que el índice tenga al menos esa longitud y que la entrada `seq` sea la que la referencia recuerda. Con eso se detectan la **cola quitada** (que la cadena sola no veía, D2 de 5.19) y una **historia reescrita con la cadena recalculada**. Un fichero ilegible, mal formado o ausente falla cerrado.
+
+**Límites frente a un host comprometido.** La referencia solo es externa si está fuera del alcance de quien ataca. En el mismo equipo y con el mismo usuario, quien puede reescribir el almacén puede reescribir también la referencia: protege contra corrupción, errores y manipulaciones que no conocen la referencia, no contra el mismo UID malicioso ni contra `root` (R4 del ADR-0001). Para que valga hay que guardarla en otro medio (otro equipo, un volumen de solo anexado o un commit firmado), por decisión del usuario: no se envía nada a ningún sitio. Ni la referencia ni la cadena están firmadas.
+
+**Recuperación de escrituras incompletas.** `quarantine_incomplete` (`python3 scripts/trial_evidence.py quarantine`) **mueve** a `quarantine/` los `.tmp-*` y los directorios sin línea de índice y nada más. No escribe en el índice, no crea ni completa un `binding.json`, no promueve y no borra; las entradas indexadas y los enlaces simbólicos no se tocan; `locate` sigue sin poder encontrar lo movido. Es una acción manual. Un fallo entre el `rename` y la línea del índice, o una línea de índice sin directorio, solo lo repara una persona.
+
+**Filtro de secretos (D4).** Cubre ahora tokens `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `xox*-`, `AIza…`, JWT, `Authorization: Basic|Digest|Token`, `Cookie: k=v`, `pwd`, `passphrase`, `credential`, `aws_secret_access_key` y valores de tres o más caracteres tras `password`, `secret`, `token`, `api_key`; revisa también las claves, normaliza `//` en la ruta del usuario y rechaza `~/`. Sigue siendo una lista de patrones: no detecta un secreto sin forma reconocible. Solo se aplica a informe y binding, que contienen hashes, tamaños y observaciones.
+
+**Pruebas:** `tests/test_trial_evidence.py` (38 tests, de los que 19 son nuevos: referencia, cuarentena, cita, huecos de integridad y secretos) y `tests/test_trial_capabilities.py` (`EvidenceGateTests`). 25 mutantes de 5.22 y 5.24 matados, entre ellos: sin comprobar la referencia, sin añadirla, `gate` sin la cita, cuarentena que indexa y patrón `ghp_` quitado.
+
+### 5.23 T25: el fallo intermitente `host_activity_detected` (2026-12-21, ronda 4)
+
+**Presupuesto fijado antes de empezar:** 30 ejecuciones directas del detector de red con los dos perfiles más 5 del módulo; si reproducía, una segunda fase de hasta 300 sondas con atribución; fin al reproducir y atribuir o al agotar el presupuesto; el detector no se modifica.
+
+**Resultado.**
+1. Fase 1: 1 fallo en 30 ejecuciones del perfil de producción (`tcp_ipv4_host_no_activity`; el control y las cinco pasadas del módulo, bien).
+2. Fase 2 (con una envoltura de `select` solo en el script del experimento): 2 fallos en 138 sondas, siempre en el receptor TCP/IPv4 de `127.0.0.1` y con un peer en `127.0.0.1` con puerto efímero del host. En todos, las comprobaciones de dentro del sandbox pasaron (el agente no conectó) y el control positivo hizo una sola conexión, por lo que el detector no genera la conexión extra.
+3. Control ambiental sin sandbox ni detector: 150 receptores TCP en puertos aleatorios de loopback durante 40 s recibieron **81 conexiones del host**, todas en el mismo instante (una ráfaga que barre puertos). Es la causa: tráfico ambiental del equipo hacia puertos aleatorios de loopback.
+
+**Veredicto:** causa **ambiental**, con un detector **sensible a ella** (cualquier conexión a su puerto efímero durante 0,3 s lo marca). No es un fallo de la frontera: no hay ninguna conexión del sandbox ni ninguna comprobación interna que falle. **Emisor del barrido sin identificar** (las conexiones se cierran antes de poder atribuirlas a un proceso); no se buscó más. El detector no se ha tocado ni debilitado. Opciones para una decisión posterior, sin implementar: tratar como ambiental una conexión que no trae el token y cuyo `connect` interno falló (las comprobaciones internas cubren una fuga real), reintentar con otro puerto dejando constancia del intento, o usar solo sockets Unix y abstractos para esta comprobación. Hasta entonces, un fallo aislado de este test se interpreta como ambiental solo tras comprobar que las comprobaciones de dentro del sandbox pasaron.
+
+### 5.24 T26: clasificación de los mutantes supervivientes de 5.19 y correcciones (2026-12-21, ronda 4)
+
+Criterio: **S** impacto sobre una propiedad de seguridad, **D** deficiencia del detector u oráculo, **E** mutante equivalente, **F** riesgo de fiabilidad, **O** fuera del modelo. «Corregido» significa que ahora hay un test que mata al mutante; se comprobó aplicando cada mutante a una copia.
+
+| Mutante | Clase | Decisión |
+|---|---|---|
+| L1 guarda sin comprobar que está en un `.scope` | S (defensa en profundidad) | Corregido: la guarda en un servicio con todos los límites iguales ahora se rechaza |
+| L2 marca con `in` en vez de `startswith` | E en la práctica (el agente solo corre tras pasar la guarda) | Aceptado |
+| L3 `scope_residue` sin `systemctl kill` y L4 siempre falso, L5 `orphan_scopes()` vacío | D (limpieza del host) | Corregido: tests con scopes reales |
+| L6 nombre de unidad sin parte aleatoria | F (una colisión falla cerrada) | Aceptado |
+| L7 la guarda conserva el entorno del host para `bwrap` | S no, el agente sigue sin `XDG_RUNTIME_DIR` ni `DBUS_*` (T23) | Aceptado, cubierto por T23 |
+| L10 `require_scope` sin comprobar el bus | E (el fallo cerrado llega después con otro mensaje) | Aceptado |
+| L11 sin `RLIMIT_AS` | S (protección existente) | Corregido: un `mmap` virtual mayor que el límite falla con `ENOMEM` |
+| L17 guarda sin `-I`, y flags de `systemd-run` fuera del digest | S menor | Corregido: `SCOPE_FLAGS`, `GUARD_PYTHON_FLAGS` y `SCOPE_MECHANISM` son constantes únicas, el comando las usa y el digest las registra |
+| L18 `python3` por el `PATH` en vez de `sys.executable` | F (lo elige el runner, confiable) | Aceptado |
+| D2, D3, D8 límites explícitos fuera del bloque | E (mueven el digest por las propiedades y los ficheros esperados) | Aceptado |
+| D6 `BWRAP_ENV` y D7 mecanismo | D | Corregido: tests que mueven el digest; D6 ya estaba en el digest y no se duplica |
+| D10 constantes `runner_outside` y `fail_closed` | E | Aceptado |
+| P1 `SIGHUP` sin cubrir | D | Corregido |
+| P5 manejadores no restaurados | D | Corregido (el primer test era vacuo: se detenía en el gate; rehecho y comprobado con el mutante) |
+| P6 segunda señal en la escritura final | E (el manejador ya las ignora desde la primera) | Aceptado |
+| P9 `fsync` del directorio | O (la durabilidad no se puede probar sin cortar la energía) | Aceptado |
+| C4 y C5 `_agent_mount_ok` sin `tmpfs` o sin `ro` | D | Corregido: control negativo por cláusula |
+| C8 `probe_ok` ignora el código de retorno | D menor (las comprobaciones leen valores observados, y una sonda rota no los imprime) | Aceptado, anotado |
+| E1, E12, E13, E17, E19, E20 (almacén) | S (integridad de la evidencia) | Corregidos con tests propios; E20 comprueba el bloqueo exclusivo, no la carrera |
+| E3 y E15 | E (los cubre la cadena / "sin entrada en el índice") | Aceptados |
+
+**Hermeticidad.** `orphan_scopes()` cuenta ahora solo scopes vivos (`active`, `activating`, `deactivating`): una unidad en `failed` no retiene procesos ni debe envenenar las ejecuciones posteriores (con `--collect` se retira sola; si queda una, `systemctl --user reset-failed`). Un test lo comprueba con un scope que acaba en `failed` de verdad (`RuntimeMaxSec=1` sin `--collect`).
+
+**`ResourceWarning`.** Venía de `test_only_one_agent_across_processes` (`tests/test_trial_bwrap_agent_delivery.py`): la tubería `stdout` del `Popen` auxiliar nunca se cerraba. Corregido; el módulo ya no emite el aviso.
+
+**Corrección de T23.** El primer `manager_pid()` de `test_trial_agent_reach.py` devolvía 0 y el pid se descartaba en silencio, de modo que el gestor de systemd no formaba parte de las comprobaciones de señales. Ahora se obtiene de `user@UID.service` y el test exige los tres pids.
+
+No se persigue una puntuación de mutación del 100 %: quedan los aceptados de la tabla, cada uno con su razón.

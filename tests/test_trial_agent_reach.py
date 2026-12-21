@@ -135,8 +135,8 @@ PROBE = textwrap.dedent('''\
 
 
 def manager_pid():
-    done = subprocess.run(["systemctl", "--user", "show", "--property=MainPID", "--value"], capture_output=True,
-                          text=True, env=launcher._scope_env(), timeout=10)
+    done = subprocess.run(["systemctl", "show", f"user@{os.getuid()}.service", "--property=MainPID", "--value"],
+                          capture_output=True, text=True, timeout=10)
     return int(done.stdout.strip() or 0)
 
 
@@ -150,6 +150,7 @@ class AgentReachTests(unittest.TestCase):
         cls.listener.listen(5)
         pids = [os.getpid(), os.getppid(), manager_pid()]
         cls.pids = [p for p in pids if p > 1000]
+        assert len(cls.pids) == 3, pids         # the runner, its parent and the user manager are all real host processes
         source = (PROBE.replace("@PIDS@", repr(cls.pids)).replace("@PORT@", str(cls.listener.getsockname()[1]))
                   .replace("@UNIQ@", "x").replace("@HOSTDIR@", str(cls.tmp)))
         path = cls.tmp / "versions" / "9.9.9"

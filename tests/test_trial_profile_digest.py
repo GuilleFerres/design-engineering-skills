@@ -7,6 +7,7 @@ import hashlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,9 +69,19 @@ class ProfileDigestTests(unittest.TestCase):
 
     def test_limits_that_define_the_confinement_change_it(self):
         base = self.digest()
-        for name, value in (("memory_bytes", 1024**3), ("output_bytes", 1024), ("home_bytes", 1024**2)):
+        for name, value in (("memory_bytes", 1024**3), ("output_bytes", 1024), ("home_bytes", 1024**2),
+                            ("processes", 8), ("cpu_percent", 50)):
             with self.subTest(name):
                 self.assertNotEqual(base, self.digest(limits=launcher.AgentLimits(**{name: value})))
+
+    def test_the_scope_mechanism_and_its_guard_are_part_of_the_profile(self):
+        base = self.digest()
+        with mock.patch.object(launcher, "SCOPE_GUARD", launcher.SCOPE_GUARD + "\n# weakened"):
+            self.assertNotEqual(base, self.digest())
+        with mock.patch.object(launcher, "scope_properties", lambda limits: ["TasksMax=1000000"]):
+            self.assertNotEqual(base, self.digest())
+        with mock.patch.object(launcher, "scope_files", lambda limits: {"pids.max": "max"}):
+            self.assertNotEqual(base, self.digest())
 
     def test_the_timeout_is_enforced_by_the_runner_and_is_outside_the_profile(self):
         self.assertEqual(self.digest(), self.digest(limits=launcher.AgentLimits(timeout_s=2)))

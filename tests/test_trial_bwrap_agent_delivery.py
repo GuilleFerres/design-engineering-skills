@@ -487,8 +487,10 @@ class RunPreflightTests(unittest.TestCase):
         self.assertEqual(result["returncode"], 0)
         self.assertTrue(result["stdout"].startswith("Python 3."))
         self.assertEqual((result["timed_out"], result["output_truncated"]), (False, False))
-        self.assertEqual(result["limits_enforced"], ["memory_bytes", "output_bytes", "timeout_s"])
-        self.assertEqual(result["limits_not_enforced"], ["processes"])
+        self.assertEqual(result["limits_enforced"], ["memory_bytes", "output_bytes", "timeout_s", "processes",
+                                                     "memory_aggregate", "swap", "cpu"])
+        self.assertEqual(result["limits_not_enforced"], [])
+        self.assertFalse(result["scope"]["residual"])
 
     def test_bwrap_gets_a_clean_environment(self):
         with unittest.mock.patch.dict(os.environ, {"LD_PRELOAD": "/nonexistent.so", "EVIL": "1"}):

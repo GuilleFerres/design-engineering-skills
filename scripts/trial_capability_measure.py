@@ -266,8 +266,9 @@ def _limits(agent, manifest, scratch, inside, host):
     flood = _inside(agent, manifest, "flood", scratch)
     return {"passed": inside["tmpfs_fill"] == "ENOSPC" and inside["mmap_big"] == "refused"
                       and flood["output_truncated"] and len(flood["stdout"]) <= launcher.AgentLimits().output_bytes
-                      and {"memory_bytes", "output_bytes", "timeout_s"} <= set(flood["limits_enforced"])
-                      and "processes" in flood["limits_not_enforced"],
+                      and {"memory_bytes", "output_bytes", "timeout_s", "processes", "memory_aggregate", "swap",
+                           "cpu"} <= set(flood["limits_enforced"])
+                      and flood["limits_not_enforced"] == [],
             "negative_control": host["tmpfs_fill"] == "no_limit" and host["mmap_big"] == "ok",
             "observed": {"tmpfs_fill": inside["tmpfs_fill"], "mmap_big": inside["mmap_big"],
                          "flood_truncated": flood["output_truncated"], "enforced": flood["limits_enforced"],

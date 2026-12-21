@@ -48,7 +48,7 @@ class MeasurementTests(unittest.TestCase):
         self.assertTrue(sealed["agent_mount_ro"] and sealed["in_sandbox_sha256_matches_manifest"])
         self.assertEqual(r["sealed_delivery"]["observed"]["in_sandbox_digest_mismatch_exit"], measure.launcher.AGENT_EXIT_DIGEST)
         self.assertIn("does not validate real agent execution", self.report["disclaimer"])
-        self.assertEqual(r["resource_limits"]["observed"]["not_enforced"], ["processes"])
+        self.assertEqual(r["resource_limits"]["observed"]["not_enforced"], [])
         self.assertEqual(r["signal_termination"]["observed"]["leftover"], 0)
 
     def test_the_report_records_the_host_the_fingerprint_and_marks_the_agent_synthetic(self):

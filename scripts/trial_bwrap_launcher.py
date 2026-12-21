@@ -26,9 +26,12 @@ import json
 import os
 import re
 import resource
+import secrets
 import selectors
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -679,7 +682,7 @@ AGENT_ENV = (("CLAUDE_CONFIG_DIR", AGENT_HOME + "/.config/claude"), ("HOME", AGE
 MAX_AGENT_BYTES = 512 * 1024 * 1024
 MAX_CONCURRENT_AGENTS = 1  # one 305 MiB sealed copy at a time; no reuse (D4)
 AGENT_LIMIT_CAPS = {"timeout_s": 120, "memory_bytes": 2 * 1024**3, "processes": 64,
-                    "output_bytes": 1024 * 1024, "home_bytes": 64 * 1024 * 1024}
+                    "output_bytes": 1024 * 1024, "home_bytes": 64 * 1024 * 1024, "cpu_percent": 400}
 AGENT_LIMIT_MIN_MEMORY = 64 * 1024 * 1024
 _VERSION = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
 PAGE = 4096
@@ -771,6 +774,7 @@ class AgentLimits:
     processes: int = 32
     output_bytes: int = 256 * 1024
     home_bytes: int = 16 * 1024 * 1024
+    cpu_percent: int = 100
 
     def __post_init__(self):
         for name, cap in AGENT_LIMIT_CAPS.items():
@@ -966,14 +970,16 @@ def canonical_agent_args(args):
 
 def profile_digest_from(args, *, profile, argv, env, limits):
     """SHA-256 of the confinement: profile, canonical arguments, seccomp program, the closed
-    argv, the bootstrap, the environment and the limits that shape the sandbox. Outside it by
-    design: the executable (the manifest pins it), the fixture content, descriptor numbers, the
-    wall-clock timeout (the runner enforces it) and the process limit (not enforced)."""
+    argv, the bootstrap, the environment, the limits that shape the sandbox and the resource scope
+    (mechanism, properties, guard). Outside it by design: the executable (the manifest pins it),
+    the fixture content, descriptor numbers and the wall-clock timeout (the runner enforces it)."""
     material = {"profile": profile, "args": canonical_agent_args(args), "seccomp": seccomp.digest(),
                 "command": _agent_tail("EXE_SHA256", "ENV_JSON", list(argv)),
                 "env": [list(pair) for pair in env], "bwrap_env": sorted(BWRAP_ENV.items()),
                 "limits": {"memory_bytes": limits.memory_bytes, "output_bytes": limits.output_bytes,
-                           "home_bytes": limits.home_bytes}}
+                           "home_bytes": limits.home_bytes, "processes": limits.processes,
+                           "cpu_percent": limits.cpu_percent},
+                "scope": scope_profile(limits)}
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
 
 
@@ -1041,16 +1047,130 @@ def agent(*, fixture, executable, preflight, info_fd=None, limits=None):
 # Environment for Bubblewrap itself: never the runner's (LD_PRELOAD and the like).
 BWRAP_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 ENFORCED_LIMITS = ["memory_bytes", "output_bytes", "timeout_s"]
-NOT_ENFORCED_LIMITS = ["processes"]  # no per-sandbox process cap without a cgroup (RUNNER-BOUNDARY.md 9)
+NOT_ENFORCED_LIMITS = ["processes"]  # without a scope there is no per-sandbox process cap
+SCOPE_ENFORCED_LIMITS = ENFORCED_LIMITS + ["processes", "memory_aggregate", "swap", "cpu"]
+SCOPE_PREFIX = "des-agent-"
+SCOPE_GUARD_OK = "des-scope-guard-ok\n"
+SCOPE_GUARD_EXIT = 98
 
 
-def run_argv(argv, pass_fds, limits):
-    """Run argv in its own session, killing the group on timeout or output overflow."""
+class ScopeError(RuntimeError):
+    """The resource scope is unavailable or did not hold its limits: nothing was run (fail closed)."""
+
+
+# Host-side, between systemd-run and Bubblewrap, in the scope: it checks that the limits the
+# manager applied are the ones expected and that nothing but itself (never the runner) is in the
+# scope, then replaces itself with Bubblewrap under a clean environment. Exit 98 = no agent ran.
+SCOPE_GUARD = r'''
+import json, os, sys
+spec = json.loads(sys.argv[1])
+def refuse(why):
+    sys.stderr.write("scope guard refused: " + why + "\n")
+    sys.stderr.flush()
+    os._exit(98)
+mine = [line[3:] for line in open("/proc/self/cgroup").read().splitlines() if line.startswith("0::")]
+if len(mine) != 1 or not mine[0].endswith(".scope") or ".." in mine[0]:
+    refuse("not in a dedicated scope")
+path = "/sys/fs/cgroup" + mine[0]
+for name, want in spec["files"].items():
+    try:
+        got = open(path + "/" + name).read().strip()
+    except OSError as error:
+        refuse(name + ": " + error.__class__.__name__)
+    if got != want:
+        refuse(name + " is " + repr(got) + ", expected " + repr(want))
+if open(path + "/cgroup.procs").read().split() != [str(os.getpid())]:
+    refuse("the scope holds processes other than the guard")
+sys.stderr.write(spec["ok"])
+sys.stderr.flush()
+os.execvpe(sys.argv[2], sys.argv[2:], spec["env"])
+'''
+
+
+def scope_files(limits):
+    """cgroup v2 values the guard must read before the agent starts."""
+    page = PAGE
+    return {"memory.max": str(limits.memory_bytes // page * page), "memory.swap.max": "0",
+            "pids.max": str(limits.processes), "cpu.max": f"{limits.cpu_percent * 1000} 100000",
+            "memory.oom.group": "1"}
+
+
+def scope_properties(limits):
+    return ["TasksMax=%d" % limits.processes, "MemoryMax=%d" % limits.memory_bytes, "MemorySwapMax=0",
+            "CPUQuota=%d%%" % limits.cpu_percent, "OOMPolicy=kill"]
+
+
+def scope_profile(limits):
+    """What the profile digest records about the scope: mechanism, expectations and the guard."""
+    return {"mechanism": "systemd-run --user --scope", "properties": scope_properties(limits),
+            "expected": scope_files(limits), "guard": hashlib.sha256(SCOPE_GUARD.encode()).hexdigest(),
+            "runner_outside": True, "fail_closed": True}
+
+
+def _user_runtime():
+    return f"/run/user/{os.getuid()}"
+
+
+def require_scope():
+    """Fail closed before launching if the mechanism cannot exist on this host."""
+    if shutil.which("systemd-run", path=BWRAP_ENV["PATH"]) is None or shutil.which("systemctl", path=BWRAP_ENV["PATH"]) is None:
+        raise ScopeError("systemd-run is not available")
+    if not os.path.exists("/sys/fs/cgroup/cgroup.controllers"):
+        raise ScopeError("cgroup v2 is not mounted")
+    if not os.path.exists(_user_runtime() + "/bus"):
+        raise ScopeError("no systemd user manager for this user")
+
+
+def _scope_env():
+    runtime = _user_runtime()
+    return {**BWRAP_ENV, "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
+
+
+def scope_command(argv, limits, unit):
+    """systemd-run puts only the next process in the scope: the guard, which becomes Bubblewrap."""
+    spec = {"files": scope_files(limits), "env": dict(BWRAP_ENV), "ok": SCOPE_GUARD_OK}
+    return (["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}",
+             *[f"--property={p}" for p in scope_properties(limits)], "--", sys.executable, "-I", "-c", SCOPE_GUARD,
+             json.dumps(spec), *argv])
+
+
+def _scope_state(unit):
+    done = subprocess.run(["systemctl", "--user", "is-active", unit + ".scope"], capture_output=True, text=True,
+                          env=_scope_env(), timeout=10)
+    return done.stdout.strip()
+
+
+def scope_residue(unit):
+    """Kill whatever the scope still holds, then report whether it is still there."""
+    subprocess.run(["systemctl", "--user", "kill", "--signal=SIGKILL", "--kill-whom=all", unit + ".scope"],
+                   capture_output=True, env=_scope_env(), timeout=10)
+    for _ in range(40):
+        if _scope_state(unit) not in ("active", "activating", "deactivating"):
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def orphan_scopes():
+    """Scopes of this mechanism still alive (a leak after an abrupt runner death shows here)."""
+    done = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--type=scope",
+                           SCOPE_PREFIX + "*"], capture_output=True, text=True, env=_scope_env(), timeout=10)
+    return [line.split()[0] for line in done.stdout.splitlines() if line.strip()]
+
+
+def run_argv(argv, pass_fds, limits, *, scope=False):
+    """Run argv in its own session, killing the group on timeout or output overflow. With scope=True
+    (the agent boundary) it runs inside a systemd scope whose limits are verified before the agent."""
+    unit = None
+    if scope:
+        require_scope()
+        unit = SCOPE_PREFIX + f"{os.getpid()}-{secrets.token_hex(4)}"
+        argv = scope_command(argv, limits, unit)
     def apply_limits():
         resource.setrlimit(resource.RLIMIT_AS, (limits.memory_bytes, limits.memory_bytes))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, env=dict(BWRAP_ENV), cwd="/",
+                               stderr=subprocess.PIPE, env=_scope_env() if scope else dict(BWRAP_ENV), cwd="/",
                                pass_fds=tuple(pass_fds), start_new_session=True,
                                preexec_fn=apply_limits)
     out, err, total = bytearray(), bytearray(), 0
@@ -1092,15 +1212,25 @@ def run_argv(argv, pass_fds, limits):
         selector.close()
         process.stdout.close()
         process.stderr.close()
-    return {"returncode": process.returncode, "timed_out": timed_out, "output_truncated": truncated,
-            "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace"),
-            "limits_enforced": list(ENFORCED_LIMITS), "limits_not_enforced": list(NOT_ENFORCED_LIMITS)}
+        residual = scope_residue(unit) if scope else False
+    result = {"returncode": process.returncode, "timed_out": timed_out, "output_truncated": truncated,
+              "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace"),
+              "limits_enforced": list(ENFORCED_LIMITS), "limits_not_enforced": list(NOT_ENFORCED_LIMITS)}
+    if scope:
+        if residual:
+            raise ScopeError("the scope could not be emptied: " + unit)
+        if not result["stderr"].startswith(SCOPE_GUARD_OK):
+            raise ScopeError("the scope guard did not complete: " + result["stderr"][:200].strip())
+        result["stderr"] = result["stderr"][len(SCOPE_GUARD_OK):]
+        result.update(limits_enforced=list(SCOPE_ENFORCED_LIMITS), limits_not_enforced=[],
+                      scope={"unit": unit + ".scope", "properties": scope_properties(limits), "residual": False})
+    return result
 
 
 def run_preflight(boundary):
     """Launch the closed --help/--version preflight of an agent boundary and capture it."""
     require_agent(boundary)
-    return run_argv(boundary.command(), boundary.pass_fds(), boundary.limits)
+    return run_argv(boundary.command(), boundary.pass_fds(), boundary.limits, scope=True)
 
 
 def require_agent(boundary):

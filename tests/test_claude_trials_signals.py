@@ -219,7 +219,7 @@ class RunnerBoundarySignalTests(unittest.TestCase):
         for name in ("help", "version"):
             ran = r["preflight"]["boundary"][name]
             self.assertEqual((ran["profile"], ran["returncode"]), ("agent:preflight", 0))
-            self.assertEqual(ran["limits_not_enforced"], ["processes"])
+            self.assertEqual(ran["limits_not_enforced"], [])
             # B16 (criteria 5, 8): the runner records the digest and size of what the agent printed.
             for stream in ("stdout", "stderr"):
                 self.assertRegex(ran[f"{stream}_sha256"], "^[0-9a-f]{64}$")
@@ -230,9 +230,12 @@ class RunnerBoundarySignalTests(unittest.TestCase):
         self.assertEqual(r["preflight"]["boundary"]["version"]["stdout_bytes"], len(b"9.9.9 (synthetic)\n"))
         self.assertNotEqual(r["preflight"]["boundary"]["help"]["stdout_sha256"],
                             r["preflight"]["boundary"]["version"]["stdout_sha256"])
-        # D3 (dynamic): the only processes the runner started are git and Bubblewrap.
+        # D3 (dynamic): the only processes the runner started are git, the resource scope (systemd-run, whose child is
+        # the guard that becomes Bubblewrap; systemctl only inspects and empties that scope) and Bubblewrap. The scope
+        # tools were added by the user's decision of 2026-12-21 (RUNNER-BOUNDARY.md 5.15); the agent itself is never spawned.
         kinds = {Path(arg).name for arg in r["spawned"]}
-        self.assertLessEqual(kinds, {"git", "bwrap"}, r["spawned"])
+        self.assertLessEqual(kinds, {"git", "bwrap", "systemd-run", "systemctl"}, r["spawned"])
+        self.assertIn("systemd-run", kinds)
         self.assertNotIn(str(self.bin / "claude"), r["spawned"])
         self.assertEqual(r["results"]["runs"][0]["status"], "blocked")
 

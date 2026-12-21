@@ -24,7 +24,7 @@ La exclusión **no** cubre a un proceso al que el agente pueda llegar. Si el age
 Estas propiedades son las que se demuestran con tests (T23) y las que invalidarían la decisión si dejasen de cumplirse:
 
 1. El agente no ve ni señala procesos del host (espacio de PIDs propio).
-2. El agente no tiene red (espacio de red propio, sin interfaces útiles).
+2. El agente no tiene red ni otro canal hacia el host: espacio de red propio y, además, `socket()` y `socketpair()` solo admiten las familias `AF_UNIX`, `AF_INET`, `AF_INET6` y `AF_NETLINK`. Las demás se rechazan con `EPERM`, porque algunas no dependen del espacio de red y alcanzan al host (`AF_VSOCK` llega a procesos del host; `AF_BLUETOOTH`, a sus dispositivos). *Corregido el 2026-12-21 tras la verificación independiente de la ronda 4: la versión anterior de esta propiedad solo decía «no tiene red» y el agente alcanzaba un proceso del host por `AF_VSOCK`.*
 3. El agente no tiene descriptores heredados más allá de los previstos y cerrados por el bootstrap.
 4. El agente no escribe en ninguna ruta del host que otro proceso del mismo UID lea o ejecute (solo tmpfs y el HOME efímero).
 5. El agente no alcanza el gestor de systemd del usuario ni D-Bus, ni cgroupfs, ni puede modificar los límites de su scope ni salir de él.

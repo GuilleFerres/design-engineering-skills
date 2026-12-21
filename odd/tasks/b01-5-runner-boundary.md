@@ -49,7 +49,7 @@ Ronda 3 (aprobada el 2026-12-21; orden 1-8 de la decisión). Ruta: inline (los s
 - T16 [S14] Límites con systemd-run solo para bwrap, con guarda que verifica antes del agente, digest, fail-closed y barrido de scopes huérfanos. Riesgo: ítems 2, 4 y 5. Estado: implementada y probada el 2026-12-21 (sección 5.15; 15 tests; un mutante sin scope los hace fallar). Memoria provisional; NO cerrada hasta el preflight real y la verificación independiente (T20).
 - T17 [S15] Señales en claude_preflight.py: interrupted, registro de inicio, recuperación. Estado: implementada y probada el 2026-12-21 (sección 5.16; 12 tests; control negativo sin manejadores). SIGKILL: solo registro de inicio + recuperación posterior, sin afirmar que corran finally. Pendiente de verificación independiente (T20).
 - T18 [S16] F1-F3 y fuga del test. Estado: implementada y probada el 2026-12-21 (sección 5.17; 8 tests de regresión; mutantes solo dentro del sandbox). Pendiente de verificación independiente (T20).
-- T19 [S17] Escritor de evidencias, índice encadenado y binding.json. Estado: pendiente.
+- T19 [S17] Escritor de evidencias, índice encadenado y binding.json. Estado: implementado y probado el 2026-12-21 (sección 5.18; 17 tests; seis mutantes muertos). Sin integración con la puerta ni copia externa (pendientes de decisión). Registro de capacidades intacto.
 - T20 Verificador independiente acotado. Estado: pendiente.
 - T21 Informe final y espera de aprobación.
 

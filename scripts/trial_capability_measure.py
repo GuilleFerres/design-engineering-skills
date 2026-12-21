@@ -23,6 +23,7 @@ import trial_bwrap_agent_delivery as delivery
 import trial_bwrap_launcher as launcher
 import trial_bwrap_probe
 import trial_capabilities as cap
+import trial_evidence
 import trial_storage
 
 VERSION = "9.9.9"  # synthetic substitute; the report marks it so
@@ -404,13 +405,22 @@ def seal(body, directory):
 
 
 def main():
+    """`measure <dir> [--record]`: seal into <dir>; with --record also store the report and its binding in the
+    persistent evidence store (experimental unless the tree is clean, the profile matches and everything passed)."""
+    record = "--record" in sys.argv[2:]
+    skills.require(set(sys.argv[2:]) <= {"--record"}, "Argumentos no reconocidos")
     out = Path(sys.argv[1]).resolve()
     skills.require(not out.is_relative_to(skills.ROOT), "El informe no puede escribirse dentro del repositorio")
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="des-measure-") as scratch:
         body = report(scratch)
     digest = seal(body, out)
+    stored = None
+    if record:
+        stored = trial_evidence.write("promotable" if body["promotable"] and body["all_passed"] else "experimental", body)
+        skills.require(stored["report_sha256"] == digest, "El informe almacenado no coincide con el sellado")
     print(json.dumps({"all_passed": body["all_passed"], "promotable": body["promotable"], "evidence_sha256": digest,
+                      "stored": stored,
                       "capabilities": {k: [v["passed"], v["negative_control"]] for k, v in body["results"].items()}}, indent=1))
     return 0 if body["all_passed"] else 1
 

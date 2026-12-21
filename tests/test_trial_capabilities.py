@@ -158,7 +158,7 @@ class CapabilityTests(unittest.TestCase):
             "trial_bwrap_launcher.py", "trial_bwrap_agent_delivery.py", "trial_bwrap_anchor.py",
             "trial_bwrap_anchor_mount.py", "trial_bwrap_probe.py", "trial_bwrap_sealed_copy.py",
             "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py", "trial_isolation.py"))
-        self.assertEqual(cap.DETECTOR_FILES, ("trial_capability_measure.py", "trial_storage.py", "trial_capabilities.py"))
+        self.assertEqual(cap.DETECTOR_FILES, ("trial_capability_measure.py", "trial_storage.py", "trial_capabilities.py", "trial_evidence.py"))
         self.assertEqual(set(self.now), {*cap.BOUNDARY_FILES, *cap.DETECTOR_FILES, "manifest", "kernel", "arch", "python", "bwrap",
                                          "apparmor_restrict_userns", "memfd_noexec", "apparmor_profile",
                                          "agent_version"})

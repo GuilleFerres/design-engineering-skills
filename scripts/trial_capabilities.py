@@ -24,7 +24,7 @@ BOUNDARY_FILES = ("trial_bwrap_launcher.py", "trial_bwrap_agent_delivery.py", "t
                   "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py", "trial_isolation.py")
 # What measures the capabilities: a change to a detector must invalidate its measurement (D6).
 # Outside this coverage by design: skills.py (only json_bytes is used) and the Python standard library.
-DETECTOR_FILES = ("trial_capability_measure.py", "trial_storage.py", "trial_capabilities.py")
+DETECTOR_FILES = ("trial_capability_measure.py", "trial_storage.py", "trial_capabilities.py", "trial_evidence.py")
 # Host policy the memfd delivery depends on (read, never executed); "absent" if not present.
 APPARMOR_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict"
 HOST_FACTS = {"apparmor_restrict_userns": "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",

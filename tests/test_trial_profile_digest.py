@@ -225,6 +225,11 @@ class CanonicalizationMutantTests(unittest.TestCase):
             with self.subTest(name), mock.patch.object(launcher, name, value):
                 self.assertNotEqual(self.digest(self.args), base)
 
+    def test_the_launch_flags_are_pinned_literally(self):
+        # --collect removes a failed scope by itself; --user keeps it in the user manager; --scope keeps the runner out.
+        self.assertEqual(launcher.SCOPE_FLAGS, ("--user", "--scope", "--quiet", "--collect"))
+        self.assertEqual(launcher.GUARD_PYTHON_FLAGS, ("-I",))
+
     def test_the_command_is_built_from_the_flags_the_digest_records(self):
         command = launcher.scope_command(["bwrap"], launcher.AgentLimits(), "unit")
         self.assertEqual(command[1:1 + len(launcher.SCOPE_FLAGS)], list(launcher.SCOPE_FLAGS))

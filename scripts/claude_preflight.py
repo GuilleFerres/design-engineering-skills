@@ -37,7 +37,10 @@ class Interrupted(BaseException):
 
 def _raise_interrupted(number, frame):
     for other in SIGNALS:  # one request is enough: a second signal must not cut the cleanup short
-        signal.signal(other, signal.SIG_IGN)
+        try:
+            signal.signal(other, signal.SIG_IGN)
+        except (OSError, ValueError):   # a signal that arrives while another is being handled: it is ignored anyway
+            pass
     raise Interrupted(number)
 
 
@@ -83,6 +86,13 @@ def _is_live(record):
             and _process_start(record["pid"]) == record["pid_start_ticks"])
 
 
+def _sha_of(path):
+    try:
+        return skills.sha(path.read_bytes())
+    except OSError:
+        return None
+
+
 def recover(evidence_dir):
     """Seal an `incomplete` report for every start record whose runner is gone without a final report.
 
@@ -96,17 +106,18 @@ def recover(evidence_dir):
             continue
         try:
             record = json.loads(started.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError):       # unreadable, not UTF-8, not JSON, or not even a file
             record = {}
         if not isinstance(record, dict):
             record = {}
         if record and _is_live(record):
             continue  # another runner is still working on it
         report = {"schema_version": 1, "stage": "B", "status": "incomplete", "executed": "unknown",
-                  "launch_attempted": "unknown", "run_id": record.get("run_id", started.name),
+                  "launch_attempted": "unknown",
+                  "run_id": record["run_id"] if isinstance(record.get("run_id"), str) else started.name,
                   "agent_version": record.get("agent_version"), "started_at": record.get("started_at"),
                   "recovered_at": _now(), "started_record": started.name,
-                  "started_record_sha256": skills.sha(started.read_bytes()) if started.exists() else None,
+                  "started_record_sha256": _sha_of(started),
                   "disclaimer": NOT_VALIDATED,
                   "reason": "El runner terminó sin informe final (SIGKILL, corte de energía o fallo del sistema); "
                             "no se sabe si el agente llegó a ejecutarse"}

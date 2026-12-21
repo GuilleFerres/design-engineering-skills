@@ -307,11 +307,19 @@ class EvidenceGateTests(unittest.TestCase):
         registry = case.registry()
         empty = Path(tempfile.mkdtemp(prefix="des-gate-evidence-"))
         self.addCleanup(__import__("shutil").rmtree, empty, True)
-        reasons = cap.gate("9.9.9", registry=registry, current=case.now, manifest=case.manifest, profiles=PROFILES,
-                           evidence_root=empty / "evidence")
-        self.assertTrue(reasons)
-        self.assertTrue(all(r.startswith("Evidencia no verificable") for r in reasons), reasons)
-        self.assertEqual(len(reasons), len(cap.PREFLIGHT_REQUIRED))
+        def blocked(**environment):
+            with mock.patch.dict("os.environ", environment):
+                import os
+                if "DES_EVIDENCE_ANCHOR" not in environment:
+                    os.environ.pop("DES_EVIDENCE_ANCHOR", None)
+                return cap.gate("9.9.9", registry=registry, current=case.now, manifest=case.manifest, profiles=PROFILES,
+                                evidence_root=empty / "evidence")
+        without_reference = blocked()
+        self.assertEqual(len(without_reference), len(cap.PREFLIGHT_REQUIRED))
+        self.assertTrue(all("referencia externa" in r for r in without_reference), without_reference)
+        with_reference = blocked(DES_EVIDENCE_ANCHOR=str(empty / "anchor.jsonl"))
+        self.assertEqual(len(with_reference), len(cap.PREFLIGHT_REQUIRED))
+        self.assertTrue(all(r.startswith("Evidencia no verificable") for r in with_reference), with_reference)
 
 
 if __name__ == "__main__":

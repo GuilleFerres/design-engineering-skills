@@ -17,6 +17,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -282,6 +283,27 @@ class TerminationTests(unittest.TestCase):
         for name, record in cases.items():
             (self.out / f"preflight-real-{name}.started").write_text(json.dumps(record))
         self.assertEqual(sorted(pre.recover(self.out)), sorted(f"preflight-real-{n}.json" for n in cases))
+
+    def test_a_start_record_that_is_a_directory_or_names_a_non_text_run_is_still_sealed(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        self.out.mkdir(mode=0o700)
+        (self.out / "preflight-real-dir.started").mkdir()
+        (self.out / "preflight-real-run.started").write_text(json.dumps({"run_id": {"x": 1}, "pid": 1}))
+        sealed = sorted(pre.recover(self.out))
+        self.assertEqual(sealed, ["preflight-real-dir.json", "preflight-real-run.json"])
+        report = json.loads((self.out / "preflight-real-run.json").read_text())
+        self.assertEqual(report["run_id"], "preflight-real-run.started")
+        self.assertIsNone(json.loads((self.out / "preflight-real-dir.json").read_text())["started_record_sha256"])
+
+    def test_a_signal_that_races_the_handler_does_not_break_the_report(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        saved = {n: signal.signal(n, signal.SIG_DFL) for n in pre.SIGNALS}
+        self.addCleanup(lambda: [signal.signal(n, h) for n, h in saved.items()])
+        with mock.patch.object(pre.signal, "signal", side_effect=OSError("Signal 1 ignored due to race condition")):
+            with self.assertRaises(pre.Interrupted):
+                pre._raise_interrupted(signal.SIGTERM, None)
 
     def test_a_second_signal_does_not_cut_the_cleanup_short(self):
         sys.path.insert(0, str(SCRIPTS))

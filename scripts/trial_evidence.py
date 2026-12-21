@@ -10,6 +10,7 @@ or the user's home is ever written; experimental evidence is kept apart from pro
 What it does NOT guarantee: the chain is not signed. Whoever writes as the same user can rewrite files and
 the index together; the anchor that detects that is the `evidence_sha256` committed in the registry through a
 reviewed commit. There is deliberately no function here that deletes evidence: cleanup is manual."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -39,7 +40,10 @@ SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]
                     r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}"
                     r"|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"
                     r"|(?i:authorization)\s*[:=]\s*(Basic|Digest|Token|Negotiate)\s+\S{6,}|(?i:cookie)\s*[:=]\s*\S+=\S+"
-                    r"|(?i:api[_-]?key|passw(or)?d|pwd|passphrase|secret|token|aws_secret_access_key|credential)\s*[:=]\s*\S{3,})")
+                    r"|sk_(live|test)_[A-Za-z0-9]{8,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{10,}|ya29\.[A-Za-z0-9_-]{10,}"
+                    r"|hooks\.slack\.com/services/\S+|[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|(?i:bearer)\s+[A-Za-z0-9._-]{12,}"
+                    r"|(?i:api[_-]?key|passw(or)?d|pwd|passphrase|secret|token|aws_secret_access_key|credential|private[_-]?key)"
+                    r"\s*[:=]\s*\S{3,})")
 HOME_FORMS = re.compile(r"(^|[\s\"'=:(,\[])~(/|$)")
 ID = re.compile(r"[0-9a-f]{8}")
 
@@ -76,6 +80,8 @@ def _strings(value):
         for k, v in value.items():
             yield from _strings(str(k))
             yield from _strings(v)
+            if isinstance(v, (str, int, float)):
+                yield f"{k}: {v}"                    # a key and its value are read together: {"password": "x"} is a secret
     elif isinstance(value, (list, tuple)):
         for v in value:
             yield from _strings(v)
@@ -116,14 +122,17 @@ def read_anchor(path):
     """The last record of an external reference file. Strict: anything unreadable is an error, never a pass."""
     try:
         lines = Path(path).read_bytes().splitlines()
-        record = json.loads(lines[-1])
+        records = [json.loads(line) for line in lines]
+        if not records:
+            raise IndexError
     except (OSError, ValueError, IndexError):
         raise EvidenceError("La referencia externa no se puede leer") from None
-    if (not isinstance(record, dict) or set(record) != {"schema_version", "seq", "head", "at"}
-            or record["schema_version"] != SCHEMA_VERSION or type(record["seq"]) is not int or record["seq"] < 0
-            or not re.fullmatch(r"[0-9a-f]{64}", str(record["head"])) or not isinstance(record["at"], str)):
-        raise EvidenceError("La referencia externa no tiene el formato esperado")
-    return record
+    for record in records:
+        if (not isinstance(record, dict) or set(record) != {"schema_version", "seq", "head", "at"}
+                or record["schema_version"] != SCHEMA_VERSION or type(record["seq"]) is not int or record["seq"] < 0
+                or not re.fullmatch(r"[0-9a-f]{64}", str(record["head"])) or not isinstance(record["at"], str)):
+            raise EvidenceError("La referencia externa no tiene el formato esperado")
+    return max(records, key=lambda record: record["seq"])      # a stale line appended last cannot hide a truncation
 
 
 def anchor_record(root=None):
@@ -233,6 +242,8 @@ def _validate_binding(binding):
             raise EvidenceError(f"{name} no es un SHA-256")
     if binding["kind"] not in KINDS or not ID.fullmatch(binding["id"]):
         raise EvidenceError("Tipo o identificador de evidencia no válido")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(binding["commit"])):
+        raise EvidenceError("El commit del binding no es un identificador de 40 hexadecimales")
 
 
 def write(kind, body, *, root=None, scripts=None):
@@ -256,6 +267,22 @@ def write(kind, body, *, root=None, scripts=None):
     _private_dir(root / kind)
     name = f"{created}-{binding['commit'][:7]}-{entry_id}"
     pending, final = root / kind / f".tmp-{name}", root / kind / name
+    with _exclusive(root):      # from the first directory to the index line: a quarantine never sees a write in flight
+        return _write_locked(root, kind, pending, final, name, entry_id, created, report, binding_bytes, binding,
+                             report_sha, binding_sha)
+
+
+@contextlib.contextmanager
+def _exclusive(root):
+    lock = os.open(root / (INDEX + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+def _write_locked(root, kind, pending, final, name, entry_id, created, report, binding_bytes, binding, report_sha, binding_sha):
     pending.mkdir(mode=0o700)
     try:
         for filename, data in zip(FILES, (report, binding_bytes)):
@@ -295,22 +322,17 @@ def _fsync_dir(path):
 
 
 def _append_index(root, entry):
-    """Append-only, chained to the previous line, under an exclusive lock."""
-    lock = os.open(root / (INDEX + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    """Append-only, chained to the previous line. The caller holds the exclusive lock (`_exclusive`)."""
+    entries = _entries(root)
+    entry = {"seq": len(entries) + 1, "prev": _line_hash(entries[-1][0]) if entries else GENESIS, **entry}
+    line = (json.dumps(entry, sort_keys=True) + "\n").encode()
+    fd = os.open(root / INDEX, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        entries = _entries(root)
-        entry = {"seq": len(entries) + 1, "prev": _line_hash(entries[-1][0]) if entries else GENESIS, **entry}
-        line = (json.dumps(entry, sort_keys=True) + "\n").encode()
-        fd = os.open(root / INDEX, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, line)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        _fsync_dir(root)
+        os.write(fd, line)
+        os.fsync(fd)
     finally:
-        os.close(lock)
+        os.close(fd)
+    _fsync_dir(root)
 
 
 def verify(root=None, anchor=None):
@@ -412,6 +434,12 @@ def quarantine_incomplete(root=None):
     and directories without an index line) are MOVED to `quarantine/`, never indexed, never given a binding
     and never promoted. After that `verify` can pass again, and `locate` still cannot find what was moved."""
     root = _check_root(root or default_root())
+    _private_dir(root)
+    with _exclusive(root):      # a write in progress (directory renamed, not yet indexed) is never taken for a leftover
+        return _quarantine_locked(root)
+
+
+def _quarantine_locked(root):
     indexed = {entry.get("dir") for _, entry in _entries(root)}
     moved = []
     for kind in KINDS:
@@ -461,6 +489,9 @@ def check_citation(name, entry, *, root=None, anchor=None, current_detectors=Non
     The store must be consistent (and, when an external reference exists, agree with it); the cited report must be
     in it as `promotable`; and its binding must say the same as the registry about profile, fingerprint, clean tree,
     detectors and commit. Nothing here repairs, reconstructs or promotes anything."""
+    if not (anchor or os.environ.get(ANCHOR_ENV)):
+        return [f"No hay referencia externa del hash de cabeza configurada ({ANCHOR_ENV}): sin ella no se detecta una cola "
+                f"quitada del almacén: {name}"]
     try:
         found = locate(entry["evidence_sha256"], root, anchor)
         binding = json.loads((Path(found["path"]) / "binding.json").read_bytes())
@@ -480,8 +511,8 @@ def check_citation(name, entry, *, root=None, anchor=None, current_detectors=Non
         n: hashlib.sha256((trial_capabilities.HERE / n).read_bytes()).hexdigest() for n in binding["detector_sha256"]}
     if binding["detector_sha256"] != detectors:
         reasons.append(f"Los detectores han cambiado desde la medición: {name}")
-    ancestor = _git("merge-base", "--is-ancestor", binding["commit"], "HEAD")
-    if ancestor is None or not re.fullmatch(r"[0-9a-f]{40}", binding["commit"]):
+    ancestor = _git("merge-base", "--is-ancestor", "--", binding["commit"], "HEAD")
+    if ancestor is None:
         reasons.append(f"El commit de la evidencia no está en la historia actual: {name}")
     return reasons
 

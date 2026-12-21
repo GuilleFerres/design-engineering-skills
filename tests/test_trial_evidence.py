@@ -404,9 +404,14 @@ class AnchorTests(unittest.TestCase):
             self.assertTrue(ev.verify(self.root), content)
         self.anchor.unlink()
         self.assertTrue(any("referencia externa" in p for p in ev.verify(self.root)))
-        for bad in ("relative/head.jsonl", str(self.root / "head.jsonl"), str(Path(ev.skills.ROOT) / "head.jsonl")):
+        for bad, why in (("relative/head.jsonl", "absoluta"), (str(self.root / "head.jsonl"), "dentro del almacén"),
+                         (str(Path(ev.skills.ROOT) / "head.jsonl"), "dentro del almacén")):
             with self.subTest(bad), mock.patch.dict(os.environ, {ev.ANCHOR_ENV: bad}):
-                self.assertTrue(ev.verify(self.root))
+                self.assertTrue(any(why in p for p in ev.verify(self.root)), ev.verify(self.root))
+        link = self.tmp / "link.jsonl"
+        link.symlink_to(self.tmp / "target.jsonl")
+        with mock.patch.dict(os.environ, {ev.ANCHOR_ENV: str(link)}), self.assertRaises(ev.EvidenceError):
+            self.put(1)                                                   # a symlinked reference is never followed
 
     def test_the_gate_citation_does_not_pass_when_the_store_disagrees_with_the_reference(self):
         entries = self.put(2)
@@ -417,6 +422,34 @@ class AnchorTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_a_quarantine_waits_for_a_write_in_flight_and_never_takes_it(self):
+        import threading
+        stored = ev.write("experimental", body(), root=self.root)
+        real_rename = os.rename
+        started, release = threading.Event(), threading.Event()
+        moved = []
+
+        def slow_rename(src, dst, *a, **k):
+            if ".tmp-" in str(src):
+                started.set()
+                release.wait(5)
+            return real_rename(src, dst, *a, **k)
+        writer = threading.Thread(target=lambda: ev.write("experimental", body(results={"sealed_delivery": {
+            "passed": True, "negative_control": True, "observed": {"w": 1}}}), root=self.root))
+        with mock.patch.object(ev.os, "rename", slow_rename):
+            writer.start()
+            self.assertTrue(started.wait(5))
+            quarantine = threading.Thread(target=lambda: moved.extend(ev.quarantine_incomplete(self.root)))
+            quarantine.start()
+            quarantine.join(0.5)
+            self.assertTrue(quarantine.is_alive(), "quarantine must wait for the write that holds the lock")
+            release.set()
+            writer.join(10)
+            quarantine.join(10)
+        self.assertEqual(moved, [])
+        self.assertEqual(ev.verify(self.root), [])
+        self.assertEqual(len(ev._entries(self.root)), 2, stored)
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="des-evidence-"))
         self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
@@ -457,8 +490,9 @@ class CitationTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="des-evidence-"))
         self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
         self.root = self.tmp / "evidence"
-        os.environ.pop(ev.ANCHOR_ENV, None)
-        for patch in (mock.patch.object(ev, "code_binding", return_value=CLEAN), mock.patch.object(ev, "_git", return_value=b"")):
+        self.anchor = self.tmp / "anchor.jsonl"
+        for patch in (mock.patch.object(ev, "code_binding", return_value=CLEAN), mock.patch.object(ev, "_git", return_value=b""),
+                      mock.patch.dict(os.environ, {ev.ANCHOR_ENV: str(self.anchor)})):
             patch.start()
             self.addCleanup(patch.stop)
         self.stored = ev.write("promotable", body(), root=self.root)
@@ -498,20 +532,48 @@ class CitationTests(unittest.TestCase):
         (self.root / "stray").write_text("x")
         self.assertTrue(any("no verificable" in r for r in self.check()))
 
-    def test_a_truncated_tail_blocks_when_a_reference_exists(self):
-        anchor = self.tmp / "anchor.jsonl"
-        ev._append_anchor(anchor, ev.anchor_record(self.root))
+    def test_a_truncated_tail_blocks_the_citation(self):
         second = ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True, "observed": {"z": 3}}}),
                           root=self.root)
-        ev._append_anchor(anchor, ev.anchor_record(self.root))
         index = self.root / ev.INDEX
         index.write_bytes(b"".join(index.read_bytes().splitlines(keepends=True)[:-1]))
         __import__("shutil").rmtree(second["dir"])
-        self.assertEqual(self.check(), [])                    # the cited entry is intact, and with no reference nothing is seen
-        self.assertTrue(any("no verificable" in r for r in self.check(anchor=str(anchor))))
+        self.assertTrue(any("no verificable" in r for r in self.check()))
+
+    def test_a_stale_last_line_in_the_reference_cannot_hide_a_truncation(self):
+        second = ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True, "observed": {"z": 3}}}),
+                          root=self.root)
+        lines = self.anchor.read_text().splitlines()
+        self.anchor.write_text("\n".join([lines[1], lines[0]]) + "\n")          # the older record is now the last one
+        self.assertEqual(ev.read_anchor(self.anchor)["seq"], 2)
+        index = self.root / ev.INDEX
+        index.write_bytes(b"".join(index.read_bytes().splitlines(keepends=True)[:-1]))
+        __import__("shutil").rmtree(second["dir"])
+        self.assertTrue(any("no verificable" in r for r in self.check()))
+
+    def test_without_a_configured_external_reference_the_citation_is_refused(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop(ev.ANCHOR_ENV)
+            self.assertTrue(any("referencia externa" in r for r in self.check()))
+
+    def test_a_binding_commit_that_is_not_forty_hex_digits_is_refused_when_written(self):
+        with mock.patch.object(ev, "code_binding", return_value=("--all", True, None)), self.assertRaises(ev.EvidenceError):
+            ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True, "observed": {"c": 1}}}),
+                     root=self.root)
 
 
 class SecretGapTests(unittest.TestCase):
+    def test_a_key_and_its_value_are_read_together_and_more_token_formats_are_refused(self):
+        for poison in ({"password": "hunter2hunter2"}, {"api_key": "Zk3j9QpL0aXv82mNcT4rYbH7"}, {"token": "abcDEF123456ghiJKL"},
+                       {"n": ["authorization: bearer abcdefghijklmnop12"]}, {"u": "postgres://user:pw@db.example/x"},
+                       {"w": "https://hooks.slack.com/services/T000/B000/XXXX"}, {"k": "sk_live_abcdefgh12345678"},
+                       {"k": "npm_" + "a" * 36}, {"k": "glpat-abcdefghij1234"}, {"k": "ya29.abcdefghij12345"},
+                       {"PRIVATE_KEY": "MIIEvQIBADANBgkqhkiG"}):
+            with self.subTest(poison), self.assertRaises(ev.EvidenceError):
+                ev.refuse_secrets(poison)
+        for fine in ({"observed": {"errno": 111}}, {"note": "token budget"}, {"tokens": 12}, {"mode": "0500"}):
+            ev.refuse_secrets(fine)
+
     def test_the_gaps_found_by_the_independent_verifier_are_closed_and_ordinary_text_still_passes(self):
         home = Path.home()
         for poison in ("ghp_" + "a" * 36, "gho_" + "b" * 30, "xoxb-1234567890-abcdefghij", "AIza" + "c" * 35,

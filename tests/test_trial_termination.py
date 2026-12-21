@@ -3,12 +3,13 @@
 Claude is never run. The driver is the real `claude_preflight.run` with the capability gate and the manifest
 patched (as in test_claude_preflight) and a short timeout. Each test states what it DEMONSTRATES; guarantees that
 hold only because of `--die-with-parent` and `killpg`, and what a cgroup would add, are listed in
-RUNNER-BOUNDARY.md 5.13. Tests that characterize a gap assert the gap, so a change in behavior is noticed.
+RUNNER-BOUNDARY.md 5.13. Interruption and abrupt death are recorded explicitly (5.16); SIGKILL cannot run handlers or finally blocks.
 
 Not safe in parallel (inter-process delivery lock) and each test needs a free `/agent/claude` process tag."""
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -195,23 +196,90 @@ class TerminationTests(unittest.TestCase):
         self.assertEqual(tagged(), [])
         self.assertEqual(scratch_dirs() - self.before, set())
 
-    # --- characterized gaps (asserted so that a change is noticed) -------------------------------------
+    # --- interruption and abrupt death are recorded (T17, RUNNER-BOUNDARY.md 5.16) --------------------------------
 
-    def test_an_interrupted_runner_leaves_no_report_and_may_leave_scratch(self):
-        # GAP: SIGTERM and SIGINT are not handled by the dedicated command. The sandbox dies (above) but the
-        # attempt leaves no evidence file, and the runner's scratch directory is not cleaned on SIGTERM.
+    def records(self):
+        return sorted(self.out.glob("preflight-real-*.started")) if self.out.exists() else []
+
+    def test_sigterm_and_sigint_seal_an_interrupted_report_and_clean_up(self):
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=sig.name):
+                shutil.rmtree(self.out, ignore_errors=True)
                 process = self.start(HANG)
                 self.assertTrue(self.wait_for_agent())
                 process.send_signal(sig)
-                process.communicate(timeout=30)
+                output, _ = process.communicate(timeout=60)
                 self.assertTrue(self.gone())
-                self.assertEqual(self.evidence(), [], "no report is written when the runner is interrupted")
-                if sig == signal.SIGTERM:
-                    self.assertTrue(scratch_dirs() - self.before, "SIGTERM leaves the scratch directory behind")
-                self.remove_new_scratch()
-                self.before = scratch_dirs()
+                self.assertEqual(scratch_dirs() - self.before, set(), "the scratch directory is removed")
+                self.assertEqual(json.loads(output)["status"], "interrupted")
+                (report_file,), (started,) = self.evidence(), self.records()
+                report = json.loads(report_file.read_text())
+                self.assertEqual((report["status"], report["signal"]), ("interrupted", sig.name))
+                self.assertEqual(report["run_id"], json.loads(started.read_text())["run_id"])
+                self.assertIn("no es válido", report["reason"])
+                self.assertEqual(report_file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(list(self.out.glob("*.tmp-*")), [])
+
+    def test_sigkill_leaves_only_the_start_record_and_recovery_seals_it_as_incomplete(self):
+        # SIGKILL cannot be caught: no handler or finally block runs. What survives is the start record written
+        # before anything else; the next run (or `recover`) turns it into an explicit `incomplete` report.
+        process = self.start(HANG)
+        self.assertTrue(self.wait_for_agent())
+        process.send_signal(signal.SIGKILL)
+        process.communicate(timeout=30)
+        self.assertTrue(self.gone())
+        self.assertEqual(self.evidence(), [], "no final report can exist")
+        (started,) = self.records()
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        self.assertEqual(pre.recover(self.out), [started.name[:-len(pre.STARTED_SUFFIX)] + ".json"])
+        (report_file,) = self.evidence()
+        report = json.loads(report_file.read_text())
+        self.assertEqual((report["status"], report["executed"], report["launch_attempted"]), ("incomplete", "unknown", "unknown"))
+        self.assertEqual(report["started_record_sha256"], hashlib.sha256(started.read_bytes()).hexdigest())
+        self.assertEqual(pre.recover(self.out), [], "recovery is idempotent and never overwrites")
+        self.remove_new_scratch()   # SIGKILL may leave the scratch directory: reported, never claimed clean
+
+    def test_the_next_run_recovers_an_earlier_incomplete_one_and_says_so(self):
+        process = self.start(HANG)
+        self.assertTrue(self.wait_for_agent())
+        process.send_signal(signal.SIGKILL)
+        process.communicate(timeout=30)
+        self.assertTrue(self.gone())
+        self.remove_new_scratch()
+        agent = "#!/usr/bin/python3\nimport sys\nprint('9.9.9' if '--version' in sys.argv else '  --model <value>')\n"
+        output, _ = self.start(agent).communicate(timeout=60)
+        reports = [json.loads(p.read_text()) for p in self.evidence()]
+        # the synthetic agent prints no valid --help, so the new run itself is `failed`; what matters is the recovery
+        self.assertEqual(sorted(r["status"] for r in reports), ["failed", "incomplete"])
+        current = next(r for r in reports if r["status"] == "failed")
+        self.assertEqual(len(current["recovered_previous"]), 1)
+
+    def test_a_start_record_of_a_live_runner_is_not_sealed(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        self.out.mkdir(mode=0o700)
+        live = {"run_id": "x", "pid": os.getpid(), "pid_start_ticks": pre._process_start(os.getpid()),
+                "boot_id": pre._boot_id(), "started_at": "2026-12-21T00:00:00Z", "agent_version": "9.9.9"}
+        stale = dict(live, run_id="y", pid_start_ticks=1)          # the pid was reused by another process
+        other_boot = dict(live, run_id="z", boot_id="not-this-boot")
+        for name, record in (("a", live), ("b", stale), ("c", other_boot)):
+            (self.out / f"preflight-real-{name}.started").write_text(json.dumps(record))
+        sealed = pre.recover(self.out)
+        self.assertEqual(sorted(sealed), ["preflight-real-b.json", "preflight-real-c.json"])
+        (self.out / "preflight-real-d.started").write_text("not json")      # unreadable: sealed too, never trusted
+        self.assertEqual(pre.recover(self.out), ["preflight-real-d.json"])
+
+    def test_a_report_is_never_overwritten(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        self.out.mkdir(mode=0o700)
+        target = self.out / "preflight-real-q.json"
+        pre._write_new(target, b"first")
+        with self.assertRaises(FileExistsError):
+            pre._write_new(target, b"second")
+        self.assertEqual(target.read_bytes(), b"first")
+        self.assertEqual(list(self.out.glob("*.tmp-*")), [])
 
 
 if __name__ == "__main__":

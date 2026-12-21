@@ -230,7 +230,7 @@ class PreflightCommandTests(unittest.TestCase):
         path = SCRIPTS / "claude_preflight.py"
         tree = ast.parse(path.read_text())
         imports = {n.names[0].name for n in ast.walk(tree) if isinstance(n, ast.Import)}
-        self.assertEqual(imports, {"argparse", "json", "os", "sys", "time", "uuid", "claude_trials", "skills",
+        self.assertEqual(imports, {"argparse", "datetime", "json", "os", "signal", "sys", "time", "uuid", "claude_trials", "skills",
                                    "trial_bwrap_agent_delivery", "trial_capabilities", "trial_storage"})
         source = path.read_text()
         for needle in ("subprocess", "shutil", "which(", "os.exec", "os.system", "os.spawn", "os.fork", "Popen",

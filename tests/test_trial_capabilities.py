@@ -5,11 +5,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import trial_capabilities as cap
+import trial_evidence
 
 SHA = "ab" * 32
 PROFILES = {"help": "11" * 32, "version": "22" * 32}  # what the runner computes for the boundary it would launch
@@ -17,7 +19,9 @@ EVIDENCE_SHA = "cd" * 32
 
 
 def gate(*args, **kwargs):
-    return cap.gate(*args, **{"profiles": PROFILES, **kwargs})
+    # The evidence store is exercised in test_trial_evidence.CitationTests and in EvidenceGateTests below.
+    with mock.patch.object(trial_evidence, "check_citation", return_value=[]):
+        return cap.gate(*args, **{"profiles": PROFILES, **kwargs})
 APPROVAL = "Decisión del usuario (2026-12-18)"
 AUTH = f"{APPROVAL} autoriza el preflight real: 9.9.9 sha256={SHA}"
 
@@ -291,6 +295,23 @@ class RunnerGateTests(unittest.TestCase):
         self.assertTrue(t.preflight_gate("2.1.352"))
         source = (SCRIPTS / "claude_trials.py").read_text()
         self.assertEqual(source.count("preflight_gate("), 2)  # definition and the single use
+
+
+class EvidenceGateTests(unittest.TestCase):
+    """The gate asks the evidence store: a verified entry whose evidence cannot be found and checked blocks."""
+
+    def test_a_verified_entry_with_no_stored_evidence_blocks_the_gate(self):
+        case = CapabilityTests("test_shipped_registry_is_valid_and_blocks_everything")
+        case.setUp()
+        self.addCleanup(case.tmp and __import__("shutil").rmtree, case.tmp, True)
+        registry = case.registry()
+        empty = Path(tempfile.mkdtemp(prefix="des-gate-evidence-"))
+        self.addCleanup(__import__("shutil").rmtree, empty, True)
+        reasons = cap.gate("9.9.9", registry=registry, current=case.now, manifest=case.manifest, profiles=PROFILES,
+                           evidence_root=empty / "evidence")
+        self.assertTrue(reasons)
+        self.assertTrue(all(r.startswith("Evidencia no verificable") for r in reasons), reasons)
+        self.assertEqual(len(reasons), len(cap.PREFLIGHT_REQUIRED))
 
 
 if __name__ == "__main__":

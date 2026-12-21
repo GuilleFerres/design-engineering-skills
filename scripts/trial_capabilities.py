@@ -132,7 +132,8 @@ def _manifest_sha(agent_version, manifest):
     return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
 
 
-def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest=MANIFEST, profiles=None):
+def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest=MANIFEST, profiles=None,
+         evidence_root=None, evidence_anchor=None):
     """Reasons that block the launch; an empty list means every requirement holds.
 
     The preflight proves the boundary, not an agent build: its comparison ignores `agent_version`
@@ -159,6 +160,9 @@ def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest
             reasons.append(f"Capacidad invalidada por cambios en {', '.join(changed)}: {name}")
         elif profiles is None or entry["profile_digests"] != profiles:
             reasons.append(f"Capacidad invalidada: el perfil de la frontera no coincide con el medido: {name}")
+        else:
+            import trial_evidence  # late: trial_evidence imports this module
+            reasons += trial_evidence.check_citation(name, entry, root=evidence_root, anchor=evidence_anchor)
     if not task:
         sha = _manifest_sha(agent_version, manifest)
         authorization = data["preflight_authorization"]

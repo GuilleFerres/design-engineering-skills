@@ -288,5 +288,242 @@ class StoreTests(unittest.TestCase):
                 leftover.unlink()
 
 
+class IntegrityGapTests(unittest.TestCase):
+    """Mutants of the store that survived the first suite (5.19, D): each of these alterations has its own test."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="des-evidence-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "evidence"
+        os.environ.pop(ev.ANCHOR_ENV, None)
+        patch = mock.patch.object(ev, "code_binding", return_value=CLEAN)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.entry = ev.write("experimental", body(), root=self.root)
+
+    def test_an_entry_directory_replaced_by_a_symlink_is_flagged(self):
+        real = Path(self.entry["dir"])
+        moved = self.tmp / "moved"
+        real.rename(moved)
+        real.symlink_to(moved)
+        self.assertTrue(ev.verify(self.root))
+
+    def test_a_binding_that_cites_another_report_is_flagged(self):
+        directory = Path(self.entry["dir"])
+        binding = json.loads((directory / "binding.json").read_bytes())
+        binding["report_sha256"] = "9" * 64
+        data = ev.skills.json_bytes(binding)
+        (directory / "binding.json").write_bytes(data)
+        index = self.root / ev.INDEX
+        entry = json.loads(index.read_bytes())
+        entry["binding_sha256"] = hashlib.sha256(data).hexdigest()
+        index.write_bytes((json.dumps(entry, sort_keys=True) + "\n").encode())
+        self.assertTrue(any("cita otro informe" in p for p in ev.verify(self.root)))
+
+    def test_a_partial_last_index_line_and_an_open_root_are_flagged(self):
+        index = self.root / ev.INDEX
+        index.write_bytes(index.read_bytes() + b'{"seq": 2')
+        self.assertTrue(any("incompleta" in p for p in ev.verify(self.root)))
+        index.write_bytes(index.read_bytes()[:-len(b'{"seq": 2')])
+        self.assertEqual(ev.verify(self.root), [])
+        os.chmod(self.root, 0o755)
+        self.assertTrue(any("0700" in p for p in ev.verify(self.root)))
+
+    def test_a_secret_hidden_in_a_key_is_refused(self):
+        with self.assertRaises(ev.EvidenceError):
+            ev.write("experimental", body(results={"password = hunter2hunter2": {"passed": True, "negative_control": True, "observed": {}}}),
+                     root=self.root)
+
+    def test_the_index_is_appended_under_an_exclusive_lock(self):
+        import fcntl
+        with mock.patch.object(ev.fcntl, "flock", wraps=fcntl.flock) as flock:
+            ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True, "observed": {"k": 1}}}),
+                     root=self.root)
+        self.assertTrue(any(call.args[1] == fcntl.LOCK_EX for call in flock.call_args_list))
+
+
+class AnchorTests(unittest.TestCase):
+    """The external reference of the chain head, and what it does and does not protect."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="des-evidence-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "evidence"
+        self.anchor = self.tmp / "anchor" / "head.jsonl"
+        self.anchor.parent.mkdir(mode=0o700)
+        for patch in (mock.patch.object(ev, "code_binding", return_value=CLEAN),
+                      mock.patch.dict(os.environ, {ev.ANCHOR_ENV: str(self.anchor)})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def put(self, n=1):
+        return [ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True,
+                                                                         "observed": {"n": i}}}), root=self.root) for i in range(n)]
+
+    def test_every_write_appends_the_new_head_and_a_consistent_store_agrees_with_it(self):
+        self.put(3)
+        records = [json.loads(line) for line in self.anchor.read_text().splitlines()]
+        self.assertEqual([r["seq"] for r in records], [1, 2, 3])
+        self.assertEqual(records[-1], {**ev.anchor_record(self.root), "at": records[-1]["at"]})
+        self.assertEqual(ev.verify(self.root), [])
+        self.assertEqual(stat.S_IMODE(self.anchor.stat().st_mode), 0o600)
+
+    def test_removing_the_tail_which_the_chain_alone_cannot_see_is_now_detected(self):
+        entries = self.put(3)
+        last = Path(entries[-1]["dir"])
+        index = self.root / ev.INDEX
+        index.write_bytes(b"".join(index.read_bytes().splitlines(keepends=True)[:-1]))
+        __import__("shutil").rmtree(last)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(ev.ANCHOR_ENV)
+            self.assertEqual(ev.verify(self.root), [], "without a reference the truncation is invisible (documented limit)")
+        self.assertTrue(any("quitado entradas" in p for p in ev.verify(self.root)))
+        with self.assertRaises(ev.EvidenceError):
+            ev.locate(entries[0]["report_sha256"], self.root)
+
+    def test_a_rewritten_history_with_a_recomputed_chain_is_detected(self):
+        self.put(3)
+        index = self.root / ev.INDEX
+        lines = [json.loads(l) for l in index.read_bytes().splitlines()]
+        lines[0]["commit"] = "f" * 40                      # alter the first entry and recompute every later link
+        previous, out = ev.GENESIS, []
+        for entry in lines:
+            entry["prev"] = previous
+            raw = (json.dumps(entry, sort_keys=True) + "\n").encode()
+            out.append(raw)
+            previous = ev._line_hash(raw)
+        index.write_bytes(b"".join(out))
+        problems = ev.verify(self.root)
+        self.assertTrue(any("historia reescrita" in p for p in problems), problems)
+
+    def test_an_unreadable_or_malformed_reference_fails_closed_and_a_bad_location_is_refused(self):
+        self.put(1)
+        for content in (b"", b"not json\n", json.dumps({"seq": 1}).encode() + b"\n",
+                        json.dumps({"schema_version": 1, "seq": -1, "head": "0" * 64, "at": "x"}).encode() + b"\n"):
+            self.anchor.write_bytes(content)
+            self.assertTrue(ev.verify(self.root), content)
+        self.anchor.unlink()
+        self.assertTrue(any("referencia externa" in p for p in ev.verify(self.root)))
+        for bad in ("relative/head.jsonl", str(self.root / "head.jsonl"), str(Path(ev.skills.ROOT) / "head.jsonl")):
+            with self.subTest(bad), mock.patch.dict(os.environ, {ev.ANCHOR_ENV: bad}):
+                self.assertTrue(ev.verify(self.root))
+
+    def test_the_gate_citation_does_not_pass_when_the_store_disagrees_with_the_reference(self):
+        entries = self.put(2)
+        self.assertEqual(ev.locate(entries[0]["report_sha256"], self.root)["id"], entries[0]["id"])
+        self.anchor.write_text(json.dumps({"schema_version": 1, "seq": 9, "head": "0" * 64, "at": "x"}) + "\n")
+        with self.assertRaises(ev.EvidenceError):
+            ev.locate(entries[0]["report_sha256"], self.root)
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="des-evidence-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "evidence"
+        patch = mock.patch.object(ev, "code_binding", return_value=CLEAN)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop(ev.ANCHOR_ENV, None)
+
+    def test_an_interrupted_write_is_quarantined_never_reconstructed_indexed_or_promoted(self):
+        kept = ev.write("promotable", body(), root=self.root)
+        orphan = self.root / "promotable" / "20261221T000000Z-0123456-deadbeef"
+        orphan.mkdir(mode=0o700)
+        (orphan / "report.json").write_bytes(b"{}\n")
+        (self.root / "experimental").mkdir(mode=0o700, exist_ok=True)
+        (self.root / "experimental" / ".tmp-half").mkdir(mode=0o700)
+        self.assertTrue(ev.verify(self.root))
+        index_before = (self.root / ev.INDEX).read_bytes()
+        moved = ev.quarantine_incomplete(self.root)
+        self.assertEqual(len(moved), 2)
+        self.assertEqual(ev.verify(self.root), [])
+        self.assertEqual((self.root / ev.INDEX).read_bytes(), index_before, "recovery never writes to the index")
+        self.assertTrue((self.root / ev.QUARANTINE / moved[0]).exists() or (self.root / ev.QUARANTINE / moved[1]).exists())
+        self.assertEqual(ev.locate(kept["report_sha256"], self.root)["id"], kept["id"])
+        self.assertEqual(sorted(p.name for p in (self.root / "promotable").iterdir()), [Path(kept["dir"]).name])
+
+    def test_quarantine_leaves_indexed_entries_and_symlinks_alone(self):
+        kept = ev.write("experimental", body(), root=self.root)
+        (self.root / "experimental" / "link").symlink_to(self.tmp)
+        self.assertEqual(ev.quarantine_incomplete(self.root), [])
+        self.assertTrue(Path(kept["dir"]).is_dir())
+
+
+class CitationTests(unittest.TestCase):
+    """What the gate needs from the store: a registry entry is backed by consistent, promotable, matching evidence."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="des-evidence-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "evidence"
+        os.environ.pop(ev.ANCHOR_ENV, None)
+        for patch in (mock.patch.object(ev, "code_binding", return_value=CLEAN), mock.patch.object(ev, "_git", return_value=b"")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.stored = ev.write("promotable", body(), root=self.root)
+        self.entry = {"evidence_sha256": self.stored["report_sha256"], "fingerprint": {"manifest": SHA},
+                      "profile_digests": {"help": "b" * 64, "version": "c" * 64}}
+
+    def check(self, entry=None, **kwargs):
+        return ev.check_citation("sealed_delivery", entry or self.entry, root=self.root, **kwargs)
+
+    def test_a_matching_promotable_citation_passes(self):
+        self.assertEqual(self.check(), [])
+
+    def test_each_mismatch_between_evidence_and_registry_blocks(self):
+        cases = {
+            "unknown evidence": ({**self.entry, "evidence_sha256": "e" * 64}, {}),
+            "other fingerprint": ({**self.entry, "fingerprint": {"manifest": "0" * 64}}, {}),
+            "other profiles": ({**self.entry, "profile_digests": {"help": "0" * 64, "version": "c" * 64}}, {}),
+            "detectors changed": (self.entry, {"current_detectors": {"trial_capability_measure.py": "0" * 64}}),
+        }
+        for label, (entry, kwargs) in cases.items():
+            with self.subTest(label):
+                self.assertTrue(self.check(entry, **kwargs), label)
+
+    def test_experimental_evidence_cannot_back_a_registry_entry(self):
+        stored = ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True, "observed": {"y": 2}}}),
+                          root=self.root)
+        self.assertTrue(any("promovible" in r for r in self.check({**self.entry, "evidence_sha256": stored["report_sha256"]})))
+
+    def test_a_commit_outside_the_current_history_blocks(self):
+        with mock.patch.object(ev, "_git", return_value=None):
+            self.assertTrue(any("historia actual" in r for r in self.check()))
+
+    def test_an_inconsistent_store_blocks_every_citation(self):
+        (Path(self.stored["dir"]) / "report.json").write_bytes(b"{}\n")
+        self.assertTrue(any("no verificable" in r for r in self.check()))
+        self.setUp()
+        (self.root / "stray").write_text("x")
+        self.assertTrue(any("no verificable" in r for r in self.check()))
+
+    def test_a_truncated_tail_blocks_when_a_reference_exists(self):
+        anchor = self.tmp / "anchor.jsonl"
+        ev._append_anchor(anchor, ev.anchor_record(self.root))
+        second = ev.write("experimental", body(results={"sealed_delivery": {"passed": True, "negative_control": True, "observed": {"z": 3}}}),
+                          root=self.root)
+        ev._append_anchor(anchor, ev.anchor_record(self.root))
+        index = self.root / ev.INDEX
+        index.write_bytes(b"".join(index.read_bytes().splitlines(keepends=True)[:-1]))
+        __import__("shutil").rmtree(second["dir"])
+        self.assertEqual(self.check(), [])                    # the cited entry is intact, and with no reference nothing is seen
+        self.assertTrue(any("no verificable" in r for r in self.check(anchor=str(anchor))))
+
+
+class SecretGapTests(unittest.TestCase):
+    def test_the_gaps_found_by_the_independent_verifier_are_closed_and_ordinary_text_still_passes(self):
+        home = Path.home()
+        for poison in ("ghp_" + "a" * 36, "gho_" + "b" * 30, "xoxb-1234567890-abcdefghij", "AIza" + "c" * 35,
+                       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc", "Authorization: Basic dXNlcjpwYXNz",
+                       "Cookie: session=abcdef", "pwd=hunter2", "password = 'abc'", "token:abc12",
+                       "aws_secret_access_key = " + "d" * 40, f"/home//{home.name}/x", "~/notes", f"/home/x/../{home.name}/y".replace("x/..", home.name + "/..")):
+            with self.subTest(poison), self.assertRaises(ev.EvidenceError):
+                ev.refuse_secrets({"note": poison})
+        for fine in ("tcp_ipv4_host_no_activity", "the token budget is a number", "tokens: n/a", "CLAUDE_CONFIG_DIR",
+                     "nothing to see: path /agent/claude", "version 2.1.352", "~ approximately"):
+            ev.refuse_secrets({"note": fine})
+
+
 if __name__ == "__main__":
     unittest.main()

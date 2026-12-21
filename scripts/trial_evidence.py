@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -35,7 +36,11 @@ BINDING_FIELDS = ("schema_version", "id", "kind", "created_at", "commit", "tree_
                   "report_sha256", "promotable")
 ENVIRONMENT_FIELDS = ("kernel", "arch", "python", "bwrap", "systemd", "apparmor_restrict_userns", "memfd_noexec")
 SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._-]{12,}"
-                    r"|(?i:api[_-]?key|passw(or)?d|secret|token)\s*[:=]\s*\S{6,})")
+                    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}"
+                    r"|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"
+                    r"|(?i:authorization)\s*[:=]\s*(Basic|Digest|Token|Negotiate)\s+\S{6,}|(?i:cookie)\s*[:=]\s*\S+=\S+"
+                    r"|(?i:api[_-]?key|passw(or)?d|pwd|passphrase|secret|token|aws_secret_access_key|credential)\s*[:=]\s*\S{3,})")
+HOME_FORMS = re.compile(r"(^|[\s\"'=:(,\[])~(/|$)")
 ID = re.compile(r"[0-9a-f]{8}")
 
 
@@ -82,8 +87,73 @@ def refuse_secrets(*documents):
     for text in (s for d in documents for s in _strings(d)):
         if SECRET.search(text):
             raise EvidenceError("El contenido parece contener un secreto o una credencial")
-        if len(home) > 1 and home in text:
+        normalized = re.sub(r"/{2,}", "/", text)
+        user = re.escape(Path.home().name)
+        if len(home) > 1 and (home in text or home in normalized or re.search(rf"(?:/home|/Users)/{user}(?:/|$|\W)", normalized)
+                              or HOME_FORMS.search(text)):
             raise EvidenceError("El contenido contiene la ruta del usuario")
+
+
+ANCHOR_ENV = "DES_EVIDENCE_ANCHOR"
+QUARANTINE = "quarantine"
+
+
+def _anchor_location(anchor, root):
+    """The external reference file, or None when none is configured. It must live outside the store and the repository."""
+    location = anchor if anchor is not None else os.environ.get(ANCHOR_ENV)
+    if not location:
+        return None
+    path = Path(location)
+    if not path.is_absolute():
+        raise EvidenceError("La referencia externa debe ser una ruta absoluta")
+    resolved = path.parent.resolve() / path.name
+    if resolved.is_relative_to(root) or resolved.is_relative_to(skills.ROOT):
+        raise EvidenceError("La referencia externa no puede estar dentro del almacén ni del repositorio")
+    return resolved
+
+
+def read_anchor(path):
+    """The last record of an external reference file. Strict: anything unreadable is an error, never a pass."""
+    try:
+        lines = Path(path).read_bytes().splitlines()
+        record = json.loads(lines[-1])
+    except (OSError, ValueError, IndexError):
+        raise EvidenceError("La referencia externa no se puede leer") from None
+    if (not isinstance(record, dict) or set(record) != {"schema_version", "seq", "head", "at"}
+            or record["schema_version"] != SCHEMA_VERSION or type(record["seq"]) is not int or record["seq"] < 0
+            or not re.fullmatch(r"[0-9a-f]{64}", str(record["head"])) or not isinstance(record["at"], str)):
+        raise EvidenceError("La referencia externa no tiene el formato esperado")
+    return record
+
+
+def anchor_record(root=None):
+    """What to keep outside the machine (or at least outside this user's reach): the length and head hash of the chain."""
+    root = _check_root(root or default_root())
+    entries = _entries(root)
+    return {"schema_version": SCHEMA_VERSION, "seq": len(entries),
+            "head": _line_hash(entries[-1][0]) if entries else GENESIS, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def _append_anchor(location, record):
+    fd = os.open(location, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _check_anchor(entries, location):
+    try:
+        record = read_anchor(location)
+    except EvidenceError as exc:
+        return [f"referencia externa: {exc}"]
+    if len(entries) < record["seq"]:
+        return [f"el índice tiene {len(entries)} entradas y la referencia externa recuerda {record['seq']}: "
+                "se han quitado entradas del final o evidencias"]
+    if record["seq"] and _line_hash(entries[record["seq"] - 1][0]) != record["head"]:
+        return [f"la entrada {record['seq']} ya no es la que la referencia externa recuerda (historia reescrita)"]
+    return []
 
 
 def _line_hash(raw):
@@ -204,8 +274,14 @@ def write(kind, body, *, root=None, scripts=None):
             pending.rmdir()
         raise
     _fsync_dir(root / kind)
+    location = _anchor_location(None, root)
     _append_index(root, {"id": entry_id, "kind": kind, "dir": f"{kind}/{name}", "created_at": created,
                          "commit": binding["commit"], "report_sha256": report_sha, "binding_sha256": binding_sha})
+    if location is not None:
+        try:
+            _append_anchor(location, anchor_record(root))
+        except OSError as exc:
+            raise EvidenceError(f"La evidencia {entry_id} se guardó pero la referencia externa no se pudo actualizar: {exc}") from None
     return {"id": entry_id, "dir": str(final), "report_sha256": report_sha, "binding_sha256": binding_sha,
             "promotable": binding["promotable"]}
 
@@ -237,11 +313,18 @@ def _append_index(root, entry):
         os.close(lock)
 
 
-def verify(root=None):
-    """Every inconsistency found, as a list of messages (empty means consistent). Never repairs anything."""
+def verify(root=None, anchor=None):
+    """Every inconsistency found, as a list of messages (empty means consistent). Never repairs anything.
+    With an external reference (argument or $DES_EVIDENCE_ANCHOR) it also detects a truncated or rewritten tail."""
     root = _check_root(root or default_root())
     problems = []
+    try:
+        location = _anchor_location(anchor, root)
+    except EvidenceError as exc:
+        return [str(exc)]
     if not root.exists():
+        if location is not None and location.exists():
+            problems += _check_anchor([], location)
         return problems
     info = root.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -250,6 +333,8 @@ def verify(root=None):
         entries = _entries(root)
     except EvidenceError as exc:
         return problems + [str(exc)]
+    if location is not None:
+        problems += _check_anchor(entries, location)
     previous, seen = GENESIS, set()
     for position, (raw, entry) in enumerate(entries, 1):
         label = f"entrada {position}"
@@ -261,7 +346,7 @@ def verify(root=None):
         problems += _verify_entry(root, entry, label)
         seen.add(entry.get("dir"))
     for child in sorted(root.iterdir()):
-        if child.name not in KINDS and child.name not in (INDEX, INDEX + ".lock"):
+        if child.name not in KINDS and child.name not in (INDEX, INDEX + ".lock", QUARANTINE):
             problems.append(f"{child.name}: elemento ajeno en la raíz de evidencias")
     for kind in KINDS:
         base = root / kind
@@ -316,17 +401,38 @@ def _verify_entry(root, entry, label):
     return problems
 
 
-def require_consistent(root=None):
-    problems = verify(root)
+def require_consistent(root=None, anchor=None):
+    problems = verify(root, anchor)
     if problems:
         raise EvidenceError("; ".join(problems))
 
 
-def locate(report_sha256, root=None):
+def quarantine_incomplete(root=None):
+    """Recovery of an interrupted write that is neither a reconstruction nor a promotion: leftovers (`.tmp-*`
+    and directories without an index line) are MOVED to `quarantine/`, never indexed, never given a binding
+    and never promoted. After that `verify` can pass again, and `locate` still cannot find what was moved."""
+    root = _check_root(root or default_root())
+    indexed = {entry.get("dir") for _, entry in _entries(root)}
+    moved = []
+    for kind in KINDS:
+        base = root / kind
+        if base.is_symlink() or not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            if f"{kind}/{child.name}" in indexed or child.is_symlink():
+                continue
+            _private_dir(root / QUARANTINE)
+            target = root / QUARANTINE / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{kind}-{child.name.lstrip('.')}"
+            os.rename(child, target)
+            moved.append(target.name)
+    return moved
+
+
+def locate(report_sha256, root=None, anchor=None):
     """The verified entry whose report has that hash (what a registry entry cites as `evidence_sha256`).
     Raises when the store is inconsistent or the hash is unknown: a citation is never taken on trust."""
     root = _check_root(root or default_root())
-    require_consistent(root)
+    require_consistent(root, anchor)
     for _, entry in _entries(root):
         if entry["report_sha256"] == report_sha256:
             return {**entry, "path": str(root / entry["dir"])}
@@ -347,3 +453,59 @@ def retention(root=None, now=None, registry=None):
                   else "unreferenced, 90 days or more: eligible for manual removal")
         out.append({"id": entry["id"], "kind": entry["kind"], "age_days": round(age, 1), "retention": status})
     return out
+
+
+def check_citation(name, entry, *, root=None, anchor=None, current_detectors=None):
+    """Reasons why a verified registry entry is not backed by stored evidence (empty list: it is). Used by the gate.
+
+    The store must be consistent (and, when an external reference exists, agree with it); the cited report must be
+    in it as `promotable`; and its binding must say the same as the registry about profile, fingerprint, clean tree,
+    detectors and commit. Nothing here repairs, reconstructs or promotes anything."""
+    try:
+        found = locate(entry["evidence_sha256"], root, anchor)
+        binding = json.loads((Path(found["path"]) / "binding.json").read_bytes())
+        _validate_binding(binding)
+    except (EvidenceError, OSError, ValueError, KeyError) as exc:
+        return [f"Evidencia no verificable ({exc}): {name}"]
+    reasons = []
+    if found["kind"] != "promotable" or not binding["promotable"] or not binding["tree_clean"]:
+        reasons.append(f"La evidencia citada no es promovible con el árbol limpio: {name}")
+    if binding["fingerprint"] != entry["fingerprint"]:
+        reasons.append(f"La huella de la evidencia no es la del registro: {name}")
+    if binding["profile_digests"] != entry["profile_digests"]:
+        reasons.append(f"Los perfiles de la evidencia no son los del registro: {name}")
+    if binding["reference_profile_digests"] != entry["profile_digests"]:
+        reasons.append(f"El perfil medido no era el de referencia: {name}")
+    detectors = current_detectors if current_detectors is not None else {
+        n: hashlib.sha256((trial_capabilities.HERE / n).read_bytes()).hexdigest() for n in binding["detector_sha256"]}
+    if binding["detector_sha256"] != detectors:
+        reasons.append(f"Los detectores han cambiado desde la medición: {name}")
+    ancestor = _git("merge-base", "--is-ancestor", binding["commit"], "HEAD")
+    if ancestor is None or not re.fullmatch(r"[0-9a-f]{40}", binding["commit"]):
+        reasons.append(f"El commit de la evidencia no está en la historia actual: {name}")
+    return reasons
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description="Almacén de evidencias: comprobar, exportar la referencia externa, poner en cuarentena")
+    parser.add_argument("command", choices=("verify", "anchor", "quarantine"))
+    parser.add_argument("--anchor", help="fichero de referencia externa (absoluto, fuera del almacén y del repositorio)")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "verify":
+            problems = verify(None, args.anchor)
+            print("\n".join(problems) or "Almacén consistente")
+            return 1 if problems else 0
+        if args.command == "anchor":
+            print(json.dumps(anchor_record(), sort_keys=True))
+            return 0
+        print("\n".join(quarantine_incomplete()) or "Nada que poner en cuarentena")
+        return 0
+    except EvidenceError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

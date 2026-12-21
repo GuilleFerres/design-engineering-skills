@@ -60,13 +60,13 @@ Ronda 3 (aprobada el 2026-12-21; orden 1-8 de la decisión). Ruta: inline (los s
 - T20 Verificador independiente acotado. Estado: hecho el 2026-12-21 (sección 5.19). A FAIL (A1, corregido), F FAIL (docs, corregidos), B/C/D/E PASS con hallazgos; una tanda de correcciones (A1, B1, B2, B3, D1) con tests que fallan sin ellas; el resto queda como residual declarado.
 - T21 Informe final y espera de aprobación.
 
-- T22 [S19] ADR del mismo UID (opción A) y modelo de amenazas actualizado, residuales y roadmap de aislamiento reforzado. Depende de: nada. Aceptación: documento coherente, sealed_delivery no presentada como protección frente al host comprometido. Estado: pendiente.
-- T23 [S22] Demostración de A2: tests que prueban que el agente no puede cambiar límites, salir del cgroup, alcanzar el gestor de systemd ni usar canales externos; alcance exacto de la garantía. Depende de T22. Estado: pendiente.
-- T24 [S21] Evidencias: locate en gate, referencia externa del hash de cabeza, recuperación sin reconstruir ni promover, filtro de secretos (D4). Depende de T22. Estado: pendiente.
-- T25 [S23] Test de red intermitente: presupuesto 30 ejecuciones del test aislado más 5 de la suite del módulo; fin al reproducir o al agotar el presupuesto. Independiente. Estado: pendiente.
-- T26 [S25] Clasificación de mutantes de 5.19, correcciones de seguridad, hermeticidad de orphan_scopes(), ResourceWarning. Depende de T23, T24. Estado: pendiente.
+- T22 [S19] ADR del mismo UID (opción A) y modelo de amenazas actualizado, residuales y roadmap de aislamiento reforzado. Depende de: nada. Aceptación: documento coherente, sealed_delivery no presentada como protección frente al host comprometido. Estado: hecho el 2026-12-21 (ADR-0001 y sección 5.20; commit d4bd8c1).
+- T23 [S22] Demostración de A2: tests que prueban que el agente no puede cambiar límites, salir del cgroup, alcanzar el gestor de systemd ni usar canales externos; alcance exacto de la garantía. Depende de T22. Estado: hecho el 2026-12-21 (sección 5.21; tests/test_trial_agent_reach.py, 7 tests con control sin confinar; commit c302946, corregido en 401faad).
+- T24 [S21] Evidencias: locate en gate, referencia externa del hash de cabeza, recuperación sin reconstruir ni promover, filtro de secretos (D4). Depende de T22. Estado: hecho el 2026-12-21 (sección 5.22; commit 50f675c): gate con check_citation, referencia externa, cuarentena, filtro D4. Pendiente de verificación independiente (T28).
+- T25 [S23] Test de red intermitente: presupuesto 30 ejecuciones del test aislado más 5 de la suite del módulo; fin al reproducir o al agotar el presupuesto. Independiente. Estado: hecho el 2026-12-21 (sección 5.23): causa ambiental, detector sensible, frontera no implicada; emisor sin identificar; detector sin tocar.
+- T26 [S25] Clasificación de mutantes de 5.19, correcciones de seguridad, hermeticidad de orphan_scopes(), ResourceWarning. Depende de T23, T24. Estado: hecho el 2026-12-21 (sección 5.24; commit 401faad): mutantes clasificados y corregidos, orphan_scopes() hermético, ResourceWarning corregido. Pendiente de verificación independiente (T28).
 - T27 [S24] STATUS de revisión nativa y Engram. Estado: hecho (STATUS consultado: acción start, requiere consentimiento; no iniciado. Engram 483/484/485 juzgadas not_conflict).
-- T28 [S25] Verificación independiente de T20 y de T22-T26. Depende de T26. Estado: pendiente.
+- T28 [S25] Verificación independiente de T20 y de T22-T26. Depende de T26. Estado: verificador lanzado sobre 8a99dcd (solo lectura, copia).
 - T29 [S19-S25] Informe final con propuesta exacta de remedición. Detenerse. Depende de T28. Estado: pendiente.
 
 ## Log

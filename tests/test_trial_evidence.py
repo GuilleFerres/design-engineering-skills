@@ -181,6 +181,27 @@ class StoreTests(unittest.TestCase):
             extra.unlink()
 
     # --- atomicity ---------------------------------------------------------------------------------------------------
+    def test_a_symlinked_kind_directory_is_refused_on_write_and_flagged_on_verify(self):
+        self.put()
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        shutil_rmtree = __import__("shutil").rmtree
+        shutil_rmtree(self.root / "research", True)
+        (self.root / "research").symlink_to(elsewhere)
+        with self.assertRaises(ev.EvidenceError):
+            self.put("research")
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertTrue(any("enlace simbólico" in p for p in ev.verify(self.root)))
+
+    def test_strays_and_open_kind_directories_in_the_root_are_flagged(self):
+        entry = self.put()
+        self.assertEqual(ev.verify(self.root), [])
+        (self.root / "stray.txt").write_text("x")
+        self.assertTrue(any("ajeno" in p for p in ev.verify(self.root)))
+        (self.root / "stray.txt").unlink()
+        os.chmod(self.root / "experimental", 0o755)
+        self.assertTrue(any("tipo" in p for p in ev.verify(self.root)), entry)
+
     def test_a_failure_while_writing_leaves_no_entry_no_partial_directory_and_no_index_line(self):
         real = ev.trial_storage.private_open
         calls = []

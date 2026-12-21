@@ -36,6 +36,8 @@ class Interrupted(BaseException):
 
 
 def _raise_interrupted(number, frame):
+    for other in SIGNALS:  # one request is enough: a second signal must not cut the cleanup short
+        signal.signal(other, signal.SIG_IGN)
     raise Interrupted(number)
 
 
@@ -77,7 +79,8 @@ def _write_new(path, data):
 
 def _is_live(record):
     return (record.get("boot_id") == _boot_id() and isinstance(record.get("pid"), int)
-            and _process_start(record["pid"]) == record.get("pid_start_ticks"))
+            and isinstance(record.get("pid_start_ticks"), int)
+            and _process_start(record["pid"]) == record["pid_start_ticks"])
 
 
 def recover(evidence_dir):
@@ -94,6 +97,8 @@ def recover(evidence_dir):
         try:
             record = json.loads(started.read_text())
         except (OSError, ValueError):
+            record = {}
+        if not isinstance(record, dict):
             record = {}
         if record and _is_live(record):
             continue  # another runner is still working on it

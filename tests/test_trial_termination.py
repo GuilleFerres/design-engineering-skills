@@ -270,6 +270,28 @@ class TerminationTests(unittest.TestCase):
         (self.out / "preflight-real-d.started").write_text("not json")      # unreadable: sealed too, never trusted
         self.assertEqual(pre.recover(self.out), ["preflight-real-d.json"])
 
+    def test_malformed_start_records_are_sealed_and_never_block_or_stay_live_forever(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        self.out.mkdir(mode=0o700)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        base = {"run_id": "x", "pid": dead.pid, "boot_id": pre._boot_id(), "started_at": "t", "agent_version": "9.9.9"}
+        cases = {"list": ["not", "an", "object"], "number": 7, "null": None,
+                 "no-ticks": base, "null-ticks": dict(base, pid_start_ticks=None)}
+        for name, record in cases.items():
+            (self.out / f"preflight-real-{name}.started").write_text(json.dumps(record))
+        self.assertEqual(sorted(pre.recover(self.out)), sorted(f"preflight-real-{n}.json" for n in cases))
+
+    def test_a_second_signal_does_not_cut_the_cleanup_short(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import claude_preflight as pre
+        saved = {n: signal.signal(n, signal.SIG_DFL) for n in pre.SIGNALS}
+        self.addCleanup(lambda: [signal.signal(n, h) for n, h in saved.items()])
+        with self.assertRaises(pre.Interrupted):
+            pre._raise_interrupted(signal.SIGTERM, None)
+        self.assertEqual([signal.getsignal(n) for n in pre.SIGNALS], [signal.SIG_IGN] * len(pre.SIGNALS))
+
     def test_a_report_is_never_overwritten(self):
         sys.path.insert(0, str(SCRIPTS))
         import claude_preflight as pre

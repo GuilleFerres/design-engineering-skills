@@ -49,6 +49,8 @@ def default_root():
 
 
 def _private_dir(path):
+    if path.is_symlink():
+        raise EvidenceError(f"{path.name}: un enlace simbólico no puede ser un directorio de evidencias")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -258,10 +260,18 @@ def verify(root=None):
         previous = _line_hash(raw)
         problems += _verify_entry(root, entry, label)
         seen.add(entry.get("dir"))
+    for child in sorted(root.iterdir()):
+        if child.name not in KINDS and child.name not in (INDEX, INDEX + ".lock"):
+            problems.append(f"{child.name}: elemento ajeno en la raíz de evidencias")
     for kind in KINDS:
         base = root / kind
+        if base.is_symlink():
+            problems.append(f"{kind}: es un enlace simbólico, las evidencias podrían estar fuera de la raíz")
+            continue
         if not base.exists():
             continue
+        if stat.S_IMODE(base.stat().st_mode) != 0o700 or base.stat().st_uid != os.getuid():
+            problems.append(f"{kind}: permisos o propietario del directorio de tipo")
         for child in sorted(base.iterdir()):
             if child.name.startswith(".tmp-"):
                 problems.append(f"{kind}/{child.name}: escritura incompleta (no se usó)")

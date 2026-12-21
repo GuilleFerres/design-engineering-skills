@@ -254,7 +254,7 @@ class ScopeTests(unittest.TestCase):
     def test_a_scope_that_holds_another_process_is_refused(self):
         # The guard refuses when anything but itself is in the scope, which is what keeps the runner out of it.
         unit = f"{launcher.SCOPE_PREFIX}test-{os.getpid()}"
-        spec = json.dumps({"files": {}, "env": {"PATH": "/usr/bin:/bin"}, "ok": launcher.SCOPE_GUARD_OK})
+        spec = json.dumps({"files": {}, "env": {"PATH": "/usr/bin:/bin"}, "ok": launcher.SCOPE_GUARD_OK, "runner": os.getpid()})
         script = f"sleep 5 & exec {sys.executable} -I -c \"$GUARD\" '{spec}' /bin/true"
         done = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "--", "sh", "-c", script],
                               env={**launcher._scope_env(), "GUARD": launcher.SCOPE_GUARD}, capture_output=True, text=True, timeout=30)
@@ -283,3 +283,33 @@ class ScopeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class GuardRunnerDeathTests(unittest.TestCase):
+    """A runner that dies before Bubblewrap arms its own death signal must never leave an agent behind."""
+
+    def guard(self, runner_pid, marker):
+        spec = {"files": {}, "env": {"PATH": "/usr/bin:/bin"}, "ok": "ok\n", "runner": runner_pid}
+        return subprocess.run([sys.executable, "-I", "-c", launcher.SCOPE_GUARD, json.dumps(spec), "/bin/sh", "-c",
+                               f"echo started > {marker}"], capture_output=True, text=True, timeout=20)
+
+    def test_a_guard_whose_runner_is_gone_refuses_before_anything_runs(self):
+        with tempfile.TemporaryDirectory(prefix="des-guard-") as tmp:
+            marker = Path(tmp) / "ran"
+            done = self.guard(2 ** 22 + 1, marker)  # not this guard's parent
+            self.assertEqual(done.returncode, launcher.SCOPE_GUARD_EXIT)
+            self.assertIn("the runner is gone", done.stderr)
+            self.assertFalse(marker.exists())
+
+    def test_the_guard_arms_the_death_signal_before_checking_the_runner(self):
+        source = launcher.SCOPE_GUARD
+        self.assertLess(source.index("prctl(1, 9"), source.index("getppid()"))
+        self.assertLess(source.index("getppid()"), source.index('"/proc/self/cgroup"'))
+
+    def test_the_scope_also_bounds_the_agent_without_a_runner(self):
+        limits = launcher.AgentLimits(timeout_s=30)
+        self.assertIn("RuntimeMaxSec=%d" % (30 + launcher.SCOPE_BACKSTOP_S), launcher.scope_properties(limits))
+        # the digest records the rule (timeout + backstop), not the per-run timeout, which stays outside it
+        profile = launcher.scope_profile(limits)
+        self.assertIn("RuntimeMaxSec=timeout+%d" % launcher.SCOPE_BACKSTOP_S, profile["properties"])
+        self.assertEqual(profile, launcher.scope_profile(launcher.AgentLimits(timeout_s=31)))
+

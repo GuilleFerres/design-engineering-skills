@@ -1052,6 +1052,7 @@ SCOPE_ENFORCED_LIMITS = ENFORCED_LIMITS + ["processes", "memory_aggregate", "swa
 SCOPE_PREFIX = "des-agent-"
 SCOPE_GUARD_OK = "des-scope-guard-ok\n"
 SCOPE_GUARD_EXIT = 98
+SCOPE_BACKSTOP_S = 15  # RuntimeMaxSec = timeout_s + this: bounds an agent whose runner died
 
 
 class ScopeError(RuntimeError):
@@ -1062,12 +1063,18 @@ class ScopeError(RuntimeError):
 # manager applied are the ones expected and that nothing but itself (never the runner) is in the
 # scope, then replaces itself with Bubblewrap under a clean environment. Exit 98 = no agent ran.
 SCOPE_GUARD = r'''
-import json, os, sys
+import ctypes, json, os, sys
 spec = json.loads(sys.argv[1])
 def refuse(why):
     sys.stderr.write("scope guard refused: " + why + "\n")
     sys.stderr.flush()
     os._exit(98)
+# Die with the runner from the first instruction (PDEATHSIG survives the exec into Bubblewrap), then
+# check the runner is still the parent: a runner that died before this point never gets an agent.
+if ctypes.CDLL(None, use_errno=True).prctl(1, 9, 0, 0, 0) != 0:
+    refuse("cannot arm the death signal")
+if os.getppid() != spec["runner"]:
+    refuse("the runner is gone")
 mine = [line[3:] for line in open("/proc/self/cgroup").read().splitlines() if line.startswith("0::")]
 if len(mine) != 1 or not mine[0].endswith(".scope") or ".." in mine[0]:
     refuse("not in a dedicated scope")
@@ -1097,12 +1104,14 @@ def scope_files(limits):
 
 def scope_properties(limits):
     return ["TasksMax=%d" % limits.processes, "MemoryMax=%d" % limits.memory_bytes, "MemorySwapMax=0",
-            "CPUQuota=%d%%" % limits.cpu_percent, "OOMPolicy=kill"]
+            "CPUQuota=%d%%" % limits.cpu_percent, "OOMPolicy=kill",
+            "RuntimeMaxSec=%d" % (limits.timeout_s + SCOPE_BACKSTOP_S)]
 
 
 def scope_profile(limits):
     """What the profile digest records about the scope: mechanism, expectations and the guard."""
-    return {"mechanism": "systemd-run --user --scope", "properties": scope_properties(limits),
+    return {"mechanism": "systemd-run --user --scope", "properties": [q if not q.startswith("RuntimeMaxSec=") else "RuntimeMaxSec=timeout+%d" % SCOPE_BACKSTOP_S
+                           for q in scope_properties(limits)],
             "expected": scope_files(limits), "guard": hashlib.sha256(SCOPE_GUARD.encode()).hexdigest(),
             "runner_outside": True, "fail_closed": True}
 
@@ -1128,7 +1137,7 @@ def _scope_env():
 
 def scope_command(argv, limits, unit):
     """systemd-run puts only the next process in the scope: the guard, which becomes Bubblewrap."""
-    spec = {"files": scope_files(limits), "env": dict(BWRAP_ENV), "ok": SCOPE_GUARD_OK}
+    spec = {"files": scope_files(limits), "env": dict(BWRAP_ENV), "ok": SCOPE_GUARD_OK, "runner": os.getpid()}
     return (["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}",
              *[f"--property={p}" for p in scope_properties(limits)], "--", sys.executable, "-I", "-c", SCOPE_GUARD,
              json.dumps(spec), *argv])

@@ -281,6 +281,91 @@ class ScopeTests(unittest.TestCase):
         self.assertNotIn("scope", done)
 
 
+ADDRESS_SPACE = textwrap.dedent('''\
+    #!/usr/bin/python3
+    import ctypes, json
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    big = libc.mmap(None, 1024 * 1024 * 1024, 0, 0x22, -1, 0)          # PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS: nothing is touched
+    print(json.dumps({"mapped": big not in (None, ctypes.c_void_p(-1).value), "errno": ctypes.get_errno()}))
+''')
+
+
+@unittest.skipIf(UNAVAILABLE, f"no resource scope here: {UNAVAILABLE}")
+class ScopeOracleAndGuardTests(unittest.TestCase):
+    """Mutants of 5.19 that survived: the guard outside a scope, the leak oracle, the cleanup, the per-process cap."""
+
+    def setUp(self):
+        self.addCleanup(subprocess.run, ["pkill", "-9", "-f", "/agent/claude"], capture_output=True)
+
+    def systemd(self, *args, **kwargs):
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, env=launcher._scope_env(),
+                              timeout=20, **kwargs)
+
+    def live_scope(self, name, collect=True, *properties):
+        unit = f"{launcher.SCOPE_PREFIX}test-{name}-{os.getpid()}"
+        process = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", *(["--collect"] if collect else []),
+                                    *[f"--property={p}" for p in properties], f"--unit={unit}", "--", "sleep", "60"], env=launcher._scope_env(),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(self.systemd, "reset-failed", unit + ".scope")
+        self.addCleanup(self.systemd, "kill", "--signal=SIGKILL", "--kill-whom=all", unit + ".scope")
+        self.assertTrue(eventually(lambda: unit + ".scope" in launcher.orphan_scopes()), "the scope never appeared")
+        return unit
+
+    def test_the_guard_refuses_a_cgroup_that_is_not_a_scope_even_with_every_limit_in_place(self):
+        limits = launcher.AgentLimits()
+        manager = subprocess.run(["systemctl", "show", f"user@{os.getuid()}.service", "--property=MainPID", "--value"],
+                                 capture_output=True, text=True, timeout=10).stdout.strip()
+        self.assertTrue(manager.isdigit() and int(manager) > 1, manager)
+        spec = {"files": launcher.scope_files(limits), "env": {"PATH": "/usr/bin:/bin"}, "ok": launcher.SCOPE_GUARD_OK,
+                "runner": int(manager)}
+        unit = f"{launcher.SCOPE_PREFIX}test-svc-{os.getpid()}"
+        done = subprocess.run(["systemd-run", "--user", "--pipe", "--wait", "--collect", "--quiet", f"--unit={unit}",
+                               *[f"--property={p}" for p in launcher.scope_properties(limits)], "--",
+                               sys.executable, "-I", "-c", launcher.SCOPE_GUARD, json.dumps(spec), "/bin/true"],
+                              env=launcher._scope_env(), capture_output=True, text=True, timeout=30)
+        self.addCleanup(self.systemd, "reset-failed", unit + ".service")
+        self.assertIn("not in a dedicated scope", done.stderr + done.stdout)
+        self.assertNotIn(launcher.SCOPE_GUARD_OK, done.stderr + done.stdout)
+
+    def test_the_oracle_sees_a_live_scope_and_the_cleanup_removes_it(self):
+        unit = self.live_scope("live")
+        self.assertIn(unit + ".scope", launcher.orphan_scopes())
+        self.assertFalse(launcher.scope_residue(unit))
+        self.assertTrue(eventually(lambda: unit + ".scope" not in launcher.orphan_scopes()))
+
+    def test_a_scope_left_in_failed_state_is_not_a_leak_and_does_not_poison_later_runs(self):
+        unit = self.live_scope("failed", False, "RuntimeMaxSec=1")      # stopped on time without --collect: it stays failed
+        self.assertTrue(eventually(lambda: self.systemd("is-failed", unit + ".scope").stdout.strip() == "failed", 15))
+        self.assertNotIn(unit + ".scope", launcher.orphan_scopes())
+        self.assertFalse(launcher.scope_residue(unit))
+
+    def test_a_scope_that_survives_the_kill_is_reported_as_residue(self):
+        unit = self.live_scope("stubborn")
+        real = subprocess.run
+
+        def no_kill(command, *args, **kwargs):
+            if "kill" in command:
+                return subprocess.CompletedProcess(command, 0, b"", b"")
+            return real(command, *args, **kwargs)
+        with mock.patch.object(launcher.subprocess, "run", no_kill):
+            self.assertTrue(launcher.scope_residue(unit))
+
+    def test_the_per_process_address_space_cap_still_holds_inside_the_scope(self):
+        tmp = Path(tempfile.mkdtemp(prefix="des-as-"))
+        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        path = tmp / "versions" / "9.9.9"
+        path.parent.mkdir()
+        path.write_text(ADDRESS_SPACE)
+        path.chmod(0o755)
+        done = measure._inside(path, measure._manifest(path), "x", tmp, limits=launcher.AgentLimits(memory_bytes=512 * 1024 * 1024, timeout_s=20))
+        out = json.loads(done["stdout"])
+        self.assertFalse(out["mapped"], out)
+        self.assertEqual(out["errno"], 12)                           # ENOMEM: RLIMIT_AS, not the cgroup (nothing was touched)
+
+
 if __name__ == "__main__":
     unittest.main()
 

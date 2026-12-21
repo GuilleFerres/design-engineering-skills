@@ -318,6 +318,7 @@ class ProvenanceAndLockTests(unittest.TestCase):
              % (str(SCRIPTS), syn.manifest, str(syn.path), syn.version)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             env=dict(os.environ, TMPDIR=other_tmp))
+        self.addCleanup(holder.stdout.close)     # registered first, so it runs last (the pipe leaked before)
         self.addCleanup(holder.wait)
         self.addCleanup(holder.stdin.close)
         self.assertEqual(holder.stdout.readline().strip(), "held")

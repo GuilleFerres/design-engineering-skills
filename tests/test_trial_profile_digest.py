@@ -216,5 +216,22 @@ class CanonicalizationMutantTests(unittest.TestCase):
                 canon(args)
 
 
+    def test_the_host_side_launch_environment_and_command_shape_move_the_digest(self):
+        base = self.digest(self.args)
+        with mock.patch.dict(launcher.BWRAP_ENV, {"EXTRA": "1"}):
+            self.assertNotEqual(self.digest(self.args), base, "the environment bwrap is launched with")
+        for name, value in (("SCOPE_MECHANISM", "something else"), ("SCOPE_FLAGS", ("--user", "--scope")),
+                            ("GUARD_PYTHON_FLAGS", ())):
+            with self.subTest(name), mock.patch.object(launcher, name, value):
+                self.assertNotEqual(self.digest(self.args), base)
+
+    def test_the_command_is_built_from_the_flags_the_digest_records(self):
+        command = launcher.scope_command(["bwrap"], launcher.AgentLimits(), "unit")
+        self.assertEqual(command[1:1 + len(launcher.SCOPE_FLAGS)], list(launcher.SCOPE_FLAGS))
+        guard = command.index(sys.executable)
+        self.assertEqual(command[guard + 1:guard + 1 + len(launcher.GUARD_PYTHON_FLAGS)], list(launcher.GUARD_PYTHON_FLAGS))
+        self.assertIn("-I", launcher.GUARD_PYTHON_FLAGS)
+
+
 if __name__ == "__main__":
     unittest.main()

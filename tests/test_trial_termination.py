@@ -202,7 +202,7 @@ class TerminationTests(unittest.TestCase):
         return sorted(self.out.glob("preflight-real-*.started")) if self.out.exists() else []
 
     def test_sigterm_and_sigint_seal_an_interrupted_report_and_clean_up(self):
-        for sig in (signal.SIGTERM, signal.SIGINT):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(signal=sig.name):
                 shutil.rmtree(self.out, ignore_errors=True)
                 process = self.start(HANG)

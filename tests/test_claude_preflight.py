@@ -68,6 +68,23 @@ class PreflightCommandTests(unittest.TestCase):
                 mock.patch.object(pre.trial_capabilities, "gate", side_effect=gate):
             return pre.run(self.exe, self.out)
 
+    def test_the_signal_handlers_of_the_caller_are_restored_after_a_run(self):
+        import signal
+        saved = {n: signal.signal(n, signal.SIG_DFL) for n in pre.SIGNALS}   # a known baseline, whatever ran before
+        self.addCleanup(lambda: [signal.signal(n, h) for n, h in saved.items()])
+        before = {n: signal.getsignal(n) for n in pre.SIGNALS}
+        seen = {}
+        real = pre.signal.signal
+
+        def spy(number, handler):
+            seen.setdefault(number, []).append(handler)
+            return real(number, handler)
+        with mock.patch.object(pre.signal, "signal", spy):
+            code, report = self.run_with()                       # past the gate: the handlers are really installed
+        self.assertTrue(all(len(seen[n]) >= 2 and seen[n][0] is pre._raise_interrupted for n in pre.SIGNALS), seen)
+        self.assertEqual({n: signal.getsignal(n) for n in pre.SIGNALS}, before)
+        self.assertEqual(report["status"], "passed", report)
+
     def test_the_boundary_launched_must_have_the_profile_the_gate_checked(self):
         wrong = {"help": "0" * 64, "version": "0" * 64}
         with mock.patch.object(trials.launcher, "reference_profile_digests", return_value=wrong):

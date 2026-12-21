@@ -106,5 +106,26 @@ class DetectorRegressionTests(unittest.TestCase):
         self.assertFalse(measure._agent_mount_ok(failed["agent_mount"], 1))
 
 
+class AgentMountClauseTests(unittest.TestCase):
+    """Negative control of `_agent_mount_ok`, as `_home_controls` is for HOME: each way the /agent copy can stop being
+    a read-only tmpfs of exactly the page-aligned size is rejected, so no clause of the check goes unexercised."""
+
+    SIZE = 123456
+
+    def good(self):
+        return {"opts": ["ro", "nosuid", "nodev"], "fstype": "tmpfs", "super": [f"size={launcher.page_aligned(self.SIZE) // 1024}k", "mode=755"]}
+
+    def test_the_real_shape_is_accepted_and_every_broken_shape_is_rejected(self):
+        self.assertTrue(measure._agent_mount_ok(self.good(), self.SIZE))
+        good = self.good()
+        broken = {"writable": {**good, "opts": ["rw", "nosuid"]}, "not tmpfs": {**good, "fstype": "ext4"},
+                  "no size": {**good, "super": ["mode=755"]}, "wrong size": {**good, "super": ["size=1k"]},
+                  "size of another executable": {**good, "super": [f"size={launcher.page_aligned(self.SIZE * 2) // 1024}k"]},
+                  "missing": None, "empty": {}}
+        for name, mount in broken.items():
+            with self.subTest(name):
+                self.assertFalse(measure._agent_mount_ok(mount, self.SIZE))
+
+
 if __name__ == "__main__":
     unittest.main()

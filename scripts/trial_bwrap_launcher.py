@@ -1052,6 +1052,9 @@ SCOPE_ENFORCED_LIMITS = ENFORCED_LIMITS + ["processes", "memory_aggregate", "swa
 SCOPE_PREFIX = "des-agent-"
 SCOPE_GUARD_OK = "des-scope-guard-ok\n"
 SCOPE_GUARD_EXIT = 98
+SCOPE_MECHANISM = "systemd-run --user --scope"
+SCOPE_FLAGS = ("--user", "--scope", "--quiet", "--collect")
+GUARD_PYTHON_FLAGS = ("-I",)
 SCOPE_BACKSTOP_S = 15  # RuntimeMaxSec = timeout_s + this: bounds an agent whose runner died
 
 
@@ -1110,9 +1113,10 @@ def scope_properties(limits):
 
 def scope_profile(limits):
     """What the profile digest records about the scope: mechanism, expectations and the guard."""
-    return {"mechanism": "systemd-run --user --scope", "properties": [q if not q.startswith("RuntimeMaxSec=") else "RuntimeMaxSec=timeout+%d" % SCOPE_BACKSTOP_S
+    return {"mechanism": SCOPE_MECHANISM, "properties": [q if not q.startswith("RuntimeMaxSec=") else "RuntimeMaxSec=timeout+%d" % SCOPE_BACKSTOP_S
                            for q in scope_properties(limits)],
             "expected": scope_files(limits), "guard": hashlib.sha256(SCOPE_GUARD.encode()).hexdigest(),
+            "flags": list(SCOPE_FLAGS), "guard_python_flags": list(GUARD_PYTHON_FLAGS),
             "runner_outside": True, "fail_closed": True}
 
 
@@ -1138,8 +1142,8 @@ def _scope_env():
 def scope_command(argv, limits, unit):
     """systemd-run puts only the next process in the scope: the guard, which becomes Bubblewrap."""
     spec = {"files": scope_files(limits), "env": dict(BWRAP_ENV), "ok": SCOPE_GUARD_OK, "runner": os.getpid()}
-    return (["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}",
-             *[f"--property={p}" for p in scope_properties(limits)], "--", sys.executable, "-I", "-c", SCOPE_GUARD,
+    return (["systemd-run", *SCOPE_FLAGS, f"--unit={unit}",
+             *[f"--property={p}" for p in scope_properties(limits)], "--", sys.executable, *GUARD_PYTHON_FLAGS, "-c", SCOPE_GUARD,
              json.dumps(spec), *argv])
 
 
@@ -1162,8 +1166,10 @@ def scope_residue(unit):
 
 def orphan_scopes():
     """Scopes of this mechanism still alive (a leak after an abrupt runner death shows here)."""
-    done = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "--type=scope",
-                           SCOPE_PREFIX + "*"], capture_output=True, text=True, env=_scope_env(), timeout=10)
+    # Only live states: a scope left in `failed` holds no process and is not a leak (and must not make every later
+    # run on the host fail); `--collect` removes it, and a leftover one is cleared with `systemctl --user reset-failed`.
+    done = subprocess.run(["systemctl", "--user", "list-units", "--state=active,activating,deactivating", "--plain",
+                           "--no-legend", "--type=scope", SCOPE_PREFIX + "*"], capture_output=True, text=True, env=_scope_env(), timeout=10)
     return [line.split()[0] for line in done.stdout.splitlines() if line.strip()]
 
 

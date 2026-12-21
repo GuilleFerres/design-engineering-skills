@@ -68,6 +68,24 @@ class PreflightCommandTests(unittest.TestCase):
                 mock.patch.object(pre.trial_capabilities, "gate", side_effect=gate):
             return pre.run(self.exe, self.out)
 
+    def test_the_boundary_launched_must_have_the_profile_the_gate_checked(self):
+        wrong = {"help": "0" * 64, "version": "0" * 64}
+        with mock.patch.object(trials.launcher, "reference_profile_digests", return_value=wrong):
+            code, report = self.run_with()
+        self.assertEqual(code, 1)
+        self.assertNotEqual(report["status"], "passed")
+        self.assertFalse(report["executed"])
+        self.assertTrue(report["launch_attempted"])  # entered the boundary code, refused before running
+        self.assertIn("perfil de la frontera", json.dumps(report, ensure_ascii=False))
+
+    def test_the_report_records_the_profile_digest_of_each_launch(self):
+        code, report = self.run_with()
+        self.assertEqual(code, 0)
+        reference = trials.launcher.reference_profile_digests()
+        for name in ("help", "version"):
+            self.assertEqual(report["boundary"][name]["profile_digest"], reference[name])
+            self.assertNotEqual(report["boundary"][name]["profile_digest"], report["boundary"][name]["digest"])
+
     def test_passes_through_the_boundary_and_records_hashes_outside_the_repository(self):
         code, report = self.run_with()
         self.assertEqual((code, report["status"], report["executed"]), (0, "passed", True))

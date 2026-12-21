@@ -20,7 +20,7 @@ from test_claude_trials import archive
 @unittest.skipUnless(os.name == "posix", "Almacenamiento POSIX")
 def preflight(help_text):
     base = {"returncode": 0, "timed_out": False, "output_truncated": False, "profile": "agent:preflight",
-            "digest": "a" * 64, "executable_sha256": "b" * 64, "limits_enforced": [],
+            "digest": "a" * 64, "profile_digest": "c" * 64, "executable_sha256": "b" * 64, "limits_enforced": [],
             "limits_not_enforced": ["processes"]}
     return {"help": dict(base, stdout=help_text, stderr=""), "version": dict(base, stdout="2.1.333\n", stderr="")}
 

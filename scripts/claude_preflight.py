@@ -62,7 +62,7 @@ def _boundary(executable, version, report):
     pre = claude_trials.boundary_preflight(executable, version)
     report["executed"] = True
     report["boundary"] = {name: {**{k: r[k] for k in ("returncode", "timed_out", "output_truncated", "profile",
-                                                      "digest", "executable_sha256", "limits_enforced",
+                                                      "digest", "profile_digest", "executable_sha256", "limits_enforced",
                                                       "limits_not_enforced")},
                                  **{f"{s}_{f}": v for s in ("stdout", "stderr")
                                     for f, v in (("sha256", skills.sha(r[s].encode("utf-8"))),

@@ -98,13 +98,19 @@ def _manifest(path):
                                                         "size": len(data), "dependencies": {}}}}
 
 
+_OBSERVED = {}  # preflight name -> profile digests of every boundary this process measured through
+
+
 def _inside(path, manifest, mode, scratch, preflight="help", limits=None):
     files = {"MODE": mode.encode(), "README.txt": b"synthetic\n"}
     with delivery.delivered(path, VERSION, manifest=manifest) as exe, \
             launcher.synthetic_fixture(Path(scratch) / f"fx{time.monotonic_ns()}", files) as fx:
         boundary = launcher.agent(fixture=fx, executable=exe, preflight=preflight, limits=limits)
+        profile_digest = boundary.profile_digest()
+        _OBSERVED.setdefault(preflight, set()).add(profile_digest)
         result = launcher.run_preflight(boundary)
-        return {**result, "profile": boundary.profile, "executable_sha256": exe.sha256}
+        return {**result, "profile": boundary.profile, "profile_digest": profile_digest,
+                "executable_sha256": exe.sha256}
 
 
 def _host(path, mode, scratch, extra_fd=None):
@@ -150,6 +156,8 @@ def measure(scratch):
         run = _inside(agent, manifest, mode, scratch)
         inside = _parse(run)
         probe_ok = run["returncode"] == 0 and not run["timed_out"]
+        version_run = _inside(agent, manifest, mode, scratch, preflight="version")  # the second closed profile
+        probe_ok = probe_ok and version_run["returncode"] == 0 and version_run["stdout"].strip() == VERSION
         with open("/dev/null") as extra:
             host = _host(agent, mode, scratch, extra_fd=extra.fileno())
         tamper = _digest_check_fires(agent, manifest, scratch)
@@ -206,7 +214,8 @@ def measure(scratch):
 
 def _host_devices():
     """Device numbers of every mount the host namespace lists; a bind of host data shows one of them."""
-    return {line.split()[2] for line in open("/proc/self/mountinfo")}
+    with open("/proc/self/mountinfo") as mounts:
+        return {line.split()[2] for line in mounts}
 
 
 def _seals(agent, manifest):
@@ -292,14 +301,41 @@ def host_facts():
             "bwrap": done.stdout.strip(), "agent_version": VERSION, "synthetic": True}
 
 
-def report(scratch):
-    results = measure(scratch)
-    body = {"schema_version": 1, "stage": "A", "host": host_facts(), "fingerprint": cap.fingerprint(VERSION),
-            "results": results,
+def _git(*args):
+    done = subprocess.run(["git", *args], cwd=skills.ROOT, capture_output=True, text=True, timeout=30)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def code_state():
+    """The commit the detectors ran at and whether the tree matched it. A dirty tree is not promotable."""
+    commit, status = _git("rev-parse", "HEAD"), _git("status", "--porcelain")
+    return {"commit": commit, "tree_clean": status == "" if status is not None else None}
+
+
+def profile_evidence():
+    """Profile digests observed through the measurement against the ones the gate will compute (D6.1)."""
+    observed = {name: sorted(found) for name, found in _OBSERVED.items()}
+    single = {name: found[0] for name, found in observed.items() if len(found) == 1}
+    reference = launcher.reference_profile_digests()
+    return {"profile_digests": single, "reference_profile_digests": reference,
+            "matches_reference": set(single) == set(cap.PROFILES) and single == reference}
+
+
+def assemble(results, profiles, state):
+    """The report body; `promotable` needs a clean tree and a measured profile equal to the reference."""
+    return {"schema_version": 2, "stage": "A", "host": host_facts(), "fingerprint": cap.fingerprint(VERSION),
+            "code": state, **profiles, "results": results,
             "disclaimer": "Synthetic substitute only: this does not validate real agent execution (D8).",
-            "all_passed": all(r["passed"] and r["negative_control"] for r in results.values()),
+            "promotable": state["tree_clean"] is True and profiles["matches_reference"],
+            "all_passed": all(r["passed"] and r["negative_control"] for r in results.values())
+                          and profiles["matches_reference"],
             "missing_required": sorted(set(cap.PREFLIGHT_REQUIRED) - set(results))}
-    return body
+
+
+def report(scratch):
+    _OBSERVED.clear()
+    results = measure(scratch)
+    return assemble(results, profile_evidence(), code_state())
 
 
 def seal(body, directory):
@@ -310,7 +346,9 @@ def seal(body, directory):
         f.write(data)
     proposal = {"schema_version": 1, "preflight_authorization": None, "capabilities": {
         name: {"status": "not_verified", "PROPOSED_EVIDENCE": {"profile": "agent:preflight",
-               "fingerprint": body["fingerprint"], "measured": r["passed"], "negative_control_ok": r["negative_control"],
+               "fingerprint": body["fingerprint"], "profile_digests": body["profile_digests"],
+               "evidence_sha256": hashlib.sha256(data).hexdigest(),
+               "measured": r["passed"], "negative_control_ok": r["negative_control"],
                "independent_verifier": "PENDIENTE", "approval": "PENDIENTE (Decisión del usuario)"}}
         for name, r in body["results"].items()}}
     with trial_storage.private_open(directory / "proposed_registry.json") as f:
@@ -325,7 +363,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="des-measure-") as scratch:
         body = report(scratch)
     digest = seal(body, out)
-    print(json.dumps({"all_passed": body["all_passed"], "report_sha256": digest,
+    print(json.dumps({"all_passed": body["all_passed"], "promotable": body["promotable"], "evidence_sha256": digest,
                       "capabilities": {k: [v["passed"], v["negative_control"]] for k, v in body["results"].items()}}, indent=1))
     return 0 if body["all_passed"] else 1
 

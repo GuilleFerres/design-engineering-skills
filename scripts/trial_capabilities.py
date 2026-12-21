@@ -22,6 +22,9 @@ MANIFEST = HERE / "agent_manifest.json"
 BOUNDARY_FILES = ("trial_bwrap_launcher.py", "trial_bwrap_agent_delivery.py", "trial_bwrap_anchor.py",
                   "trial_bwrap_anchor_mount.py", "trial_bwrap_probe.py", "trial_bwrap_sealed_copy.py",
                   "trial_bwrap_seccomp.py", "trial_bwrap_mounts.py", "trial_isolation.py")
+# What measures the capabilities: a change to a detector must invalidate its measurement (D6).
+# Outside this coverage by design: skills.py (only json_bytes is used) and the Python standard library.
+DETECTOR_FILES = ("trial_capability_measure.py", "trial_storage.py", "trial_capabilities.py")
 # Host policy the memfd delivery depends on (read, never executed); "absent" if not present.
 APPARMOR_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict"
 HOST_FACTS = {"apparmor_restrict_userns": "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
@@ -31,7 +34,10 @@ PREFLIGHT_REQUIRED = ("sealed_delivery", "network_blocked", "env_isolated", "eph
 # Tasks also need a mediated provider channel and non-personal authentication (D1, D2).
 TASK_REQUIRED = PREFLIGHT_REQUIRED + ("provider_channel", "credential_free_auth")
 KNOWN = frozenset(TASK_REQUIRED)
-EVIDENCE_FIELDS = ("profile", "fingerprint", "negative_control", "independent_verifier", "approval")
+EVIDENCE_FIELDS = ("profile", "fingerprint", "profile_digests", "evidence_sha256", "negative_control",
+                   "independent_verifier", "approval")
+PROFILES = ("help", "version")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 APPROVAL_PREFIX = "Decisión del usuario ("
 APPROVAL_RE = re.compile(r"Decisión del usuario \(\d{4}-\d{2}-\d{2}\)( [^\n]+)?")
 # The only accepted form of the preflight authorization: one line, anchored, nothing before or after.
@@ -58,7 +64,7 @@ def fingerprint(agent_version, *, scripts=HERE, bwrap=None, host=None):
     """Everything whose change invalidates a measurement, one named component each.
     `bwrap` is the binary the launcher really executes, never one found through PATH."""
     bwrap = bwrap if bwrap is not None else trial_bwrap_probe.BWRAP
-    parts = {name: _sha(Path(scripts) / name) for name in BOUNDARY_FILES}
+    parts = {name: _sha(Path(scripts) / name) for name in (*BOUNDARY_FILES, *DETECTOR_FILES)}
     parts["manifest"] = _sha(Path(scripts) / "agent_manifest.json")
     parts["kernel"] = os.uname().release
     parts["arch"] = os.uname().machine
@@ -104,8 +110,14 @@ def load(path=REGISTRY):
             continue
         if set(entry) != {"status", *EVIDENCE_FIELDS}:
             raise RegistryError(f"{name}: faltan o sobran evidencias de D6")
-        if not all(isinstance(entry[f], str if f != "fingerprint" else dict) and entry[f] for f in EVIDENCE_FIELDS):
+        expected = {"fingerprint": dict, "profile_digests": dict}
+        if not all(isinstance(entry[f], expected.get(f, str)) and entry[f] for f in EVIDENCE_FIELDS):
             raise RegistryError(f"{name}: evidencias vacías o con tipo incorrecto")
+        digests = entry["profile_digests"]
+        if set(digests) != set(PROFILES) or not all(isinstance(v, str) and SHA256_RE.fullmatch(v) for v in digests.values()):
+            raise RegistryError(f"{name}: profile_digests debe llevar un SHA-256 por cada perfil cerrado")
+        if not SHA256_RE.fullmatch(entry["evidence_sha256"]):
+            raise RegistryError(f"{name}: evidence_sha256 no es un SHA-256")
         if not APPROVAL_RE.fullmatch(entry["approval"]):
             raise RegistryError(f"{name}: la aprobación debe ser una «Decisión del usuario (fecha)»")
     return data
@@ -120,12 +132,15 @@ def _manifest_sha(agent_version, manifest):
     return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
 
 
-def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest=MANIFEST):
+def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest=MANIFEST, profiles=None):
     """Reasons that block the launch; an empty list means every requirement holds.
 
     The preflight proves the boundary, not an agent build: its comparison ignores `agent_version`
     (the binary is pinned by the manifest hash, which is fingerprinted) and the user's
-    authorization must name the exact version and manifest SHA-256. Tasks compare everything."""
+    authorization must name the exact version and manifest SHA-256. Tasks compare everything.
+
+    `profiles` are the profile digests of the boundary the runner would launch now (D6 condition 1).
+    Each verified entry must carry exactly those; missing or different ones block (fail closed)."""
     try:
         data = load(registry)
         current = current if current is not None else fingerprint(agent_version)
@@ -142,6 +157,8 @@ def gate(agent_version, *, task=False, registry=REGISTRY, current=None, manifest
                          if k not in ignored and current.get(k) != entry["fingerprint"].get(k))
         if changed:
             reasons.append(f"Capacidad invalidada por cambios en {', '.join(changed)}: {name}")
+        elif profiles is None or entry["profile_digests"] != profiles:
+            reasons.append(f"Capacidad invalidada: el perfil de la frontera no coincide con el medido: {name}")
     if not task:
         sha = _manifest_sha(agent_version, manifest)
         authorization = data["preflight_authorization"]

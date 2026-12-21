@@ -29,7 +29,9 @@ import resource
 import selectors
 import signal
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 import trial_bwrap_anchor as anchor
 import trial_bwrap_anchor_mount as anchored
@@ -840,10 +842,17 @@ class AgentBoundary:
         return tuple(_derive_agent(self.spec))
 
     def digest(self):
+        """Per-launch record: it moves with descriptor numbers, so it is never compared."""
         spec = self.spec
         material = [self.profile, list(self.args), seccomp.digest(), spec.executable.sha256,
                     spec.executable.version, list(self.argv), [list(pair) for pair in self.env]]
         return hashlib.sha256(json.dumps(material).encode()).hexdigest()
+
+    def profile_digest(self):
+        """HOW the agent is confined (D6 condition 1): stable across executables, fixtures and
+        descriptor numbers, and moving with every security-relevant change."""
+        return profile_digest_from(self.args, profile=self.profile, argv=self.argv, env=self.env,
+                                   limits=self.limits)
 
     def pass_fds(self):
         """Descriptors the launch must pass; refuses unsealed memfds and rewinds the offsets."""
@@ -858,9 +867,7 @@ class AgentBoundary:
     def command(self):
         """Full argv: the closing bootstrap verifies the copy, then execs it."""
         executable = self.spec.executable
-        argv = list(self.args) + ["--", PYTHON, "-I", "-B", "-c", AGENT_BOOTSTRAP,
-                                  executable.sha256, AGENT_PATH, json.dumps(dict(self.env)),
-                                  *self.argv]
+        argv = list(self.args) + _agent_tail(executable.sha256, json.dumps(dict(self.env)), self.argv)
         if _RECORDERS:
             _record({"profile": self.profile, "digest": self.digest()})
         return argv
@@ -873,6 +880,131 @@ def _check_agent_sealed(fd):
         raise ValueError("Executable descriptor is not a sealed memfd") from None
     if seals & sealed_copy.SEALS != sealed_copy.SEALS:
         raise ValueError("Executable descriptor is not fully sealed")
+
+
+def _agent_tail(executable_sha256, env_json, argv):
+    """Everything after the Bubblewrap arguments: the bootstrap and what it is told to run."""
+    return ["--", PYTHON, "-I", "-B", "-c", AGENT_BOOTSTRAP, executable_sha256, AGENT_PATH, env_json, *argv]
+
+
+# Bubblewrap options that take a descriptor. Only the known ones are normalized to a role; any other
+# descriptor-taking option, or a /proc/self/fd path, is refused so nothing hides in the digest.
+_FD_OPTIONS_REFUSED = frozenset({"--bind-data", "--sync-fd", "--block-fd", "--userns", "--userns2",
+                                 "--pidns", "--json-status-fd", "--args", "--add-seccomp-fd"})
+_FIXTURE_ROOT = "/atlas"
+
+
+def _operands(args, at, count):
+    operands = args[at + 1:at + 1 + count]
+    if len(operands) != count or any(type(item) is not str for item in operands):
+        raise ValueError(f"Missing operands for {args[at]}")
+    return operands
+
+
+def _fd_number(text, option):
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"{option} needs a descriptor number")
+
+
+def canonical_agent_args(args):
+    """The derived Bubblewrap arguments with descriptor numbers replaced by their role, the
+    executable tmpfs size by EXE_SIZE, and the fixture reduced to the set of (mode, kind) mounts
+    it uses. Everything else stays verbatim. Unrecognized descriptor material is refused."""
+    args = list(args)
+    out, fixture_seen, at = [], set(), 0
+    while at < len(args):
+        arg = args[at]
+        if type(arg) is not str:
+            raise ValueError("Invalid argument")
+        if "/proc/self/fd/" in arg or arg in _FD_OPTIONS_REFUSED:
+            raise ValueError(f"Descriptor material outside the known roles: {arg}")
+        prefix, at_option = [], at
+        if arg == "--perms":
+            mode, = _operands(args, at, 1)
+            if args[at + 2:at + 3] and args[at + 2] in ("--file", "--ro-bind-data", "--dir"):
+                prefix, at_option, arg = [arg, mode], at + 2, args[at + 2]
+            else:
+                out += [arg, mode]
+                at += 2
+                continue
+        if arg in ("--file", "--ro-bind-data"):
+            fd, dest = _operands(args, at_option, 2)
+            _fd_number(fd, arg)
+            if arg == "--file" and dest == AGENT_PATH:
+                out += prefix + [arg, "FD:exe", dest]
+            elif dest.startswith(_FIXTURE_ROOT + "/"):
+                entry = tuple(prefix + [arg, "FD:fixture", "FIXTURE_FILE"])
+                if entry not in fixture_seen:
+                    fixture_seen.add(entry)
+                    out += entry
+            else:
+                raise ValueError(f"{arg} to an unrecognized destination")
+            at = at_option + 3
+        elif arg == "--dir" and (_operands(args, at_option, 1)[0]).startswith(_FIXTURE_ROOT + "/"):
+            entry = tuple(prefix + [arg, "FIXTURE_DIR"])
+            if entry not in fixture_seen:
+                fixture_seen.add(entry)
+                out += entry
+            at = at_option + 2
+        elif arg in ("--seccomp", "--info-fd"):
+            fd, = _operands(args, at_option, 1)
+            _fd_number(fd, arg)
+            out += prefix + [arg, "FD:seccomp" if arg == "--seccomp" else "FD:info"]
+            at = at_option + 2
+        elif arg == "--size":
+            size, = _operands(args, at_option, 1)
+            if args[at_option + 2:at_option + 4] == ["--tmpfs", AGENT_DIR]:
+                _fd_number(size, arg)
+                size = "EXE_SIZE"
+            out += prefix + [arg, size]
+            at = at_option + 2
+        else:
+            out += prefix + [arg]
+            at = at_option + 1
+    return out
+
+
+def profile_digest_from(args, *, profile, argv, env, limits):
+    """SHA-256 of the confinement: profile, canonical arguments, seccomp program, the closed
+    argv, the bootstrap, the environment and the limits that shape the sandbox. Outside it by
+    design: the executable (the manifest pins it), the fixture content, descriptor numbers, the
+    wall-clock timeout (the runner enforces it) and the process limit (not enforced)."""
+    material = {"profile": profile, "args": canonical_agent_args(args), "seccomp": seccomp.digest(),
+                "command": _agent_tail("EXE_SHA256", "ENV_JSON", list(argv)),
+                "env": [list(pair) for pair in env], "bwrap_env": sorted(BWRAP_ENV.items()),
+                "limits": {"memory_bytes": limits.memory_bytes, "output_bytes": limits.output_bytes,
+                           "home_bytes": limits.home_bytes}}
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+@contextmanager
+def _synthetic_executable(content=b"synthetic agent\n"):
+    """A sealed memfd holding a harmless placeholder, delivered like the real one but never run.
+    For computing and testing profile digests only; it never reads or starts the real binary."""
+    fd = os.memfd_create("des-profile", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    executable = None
+    try:
+        os.write(fd, content)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, sealed_copy.SEALS)
+        executable = _mint_executable(fd, hashlib.sha256(content).hexdigest(), len(content), "0.0.0")
+        yield executable
+    finally:
+        if executable is not None:
+            _retire_executable(executable)
+        os.close(fd)
+
+
+def reference_profile_digests():
+    """Profile digests of the two closed preflights as the runner builds them (a synthetic
+    fixture, ephemeral HOME, default limits), from a placeholder executable. The gate compares
+    these with the registry and the runner with the Boundary it really launches."""
+    found = {}
+    with tempfile.TemporaryDirectory(prefix="des-profile-") as scratch:
+        for name in AGENT_PREFLIGHT:
+            with _synthetic_executable() as executable, \
+                    synthetic_fixture(Path(scratch) / name, {"README.txt": b"synthetic fixture\n"}) as fixture:
+                found[name] = agent(fixture=fixture, executable=executable, preflight=name).profile_digest()
+    return found
 
 
 def _derive_agent(spec):

@@ -426,7 +426,8 @@ class SeparationTests(unittest.TestCase):
         self.assertEqual({name for name in self.imports(runner) if "bwrap" in name},
                          {"trial_bwrap_agent_delivery", "trial_bwrap_launcher"})
         tree = ast.parse(runner.read_text())
-        allowed = {"launcher": {"agent", "run_preflight", "synthetic_fixture"},
+        # reference_profile_digests builds placeholders only (D6.1): it never launches or reads an agent.
+        allowed = {"launcher": {"agent", "run_preflight", "synthetic_fixture", "reference_profile_digests"},
                    "agent_delivery": {"delivered", "DeliveryError"}}
         used = {}
         for node in ast.walk(tree):

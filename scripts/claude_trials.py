@@ -259,7 +259,11 @@ def preflight_gate(version):
     """D6/D7/D8: reasons the in-code gate refuses the real preflight (empty = allowed).
     Nothing starts unless every required capability is verified for this exact code, host
     and agent, and the user has expressly authorized the preflight."""
-    return trial_capabilities.gate(version)
+    try:
+        profiles = launcher.reference_profile_digests()
+    except Exception as exc:  # any failure to identify the boundary closes the gate
+        return [f"No se pudo calcular el digest del perfil de la frontera: {type(exc).__name__}"]
+    return trial_capabilities.gate(version, profiles=profiles)
 
 
 TASKS_DISABLED = ("Ejecución de tareas no disponible: sin red ni credenciales (D1, D2) y sin "
@@ -277,13 +281,18 @@ def boundary_preflight(executable, version):
     """--help and --version inside the production boundary: closed argv, no model, no network,
     synthetic fixture and ephemeral HOME. Each run delivers its own sealed copy."""
     results = {}
+    expected = launcher.reference_profile_digests()
     with tempfile.TemporaryDirectory(prefix="des-preflight-") as scratch:
         for name in ("help", "version"):
             with agent_delivery.delivered(executable, version) as exe, \
                     launcher.synthetic_fixture(Path(scratch) / name, {"README.txt": b"synthetic fixture\n"}) as fixture:
                 boundary = launcher.agent(fixture=fixture, executable=exe, preflight=name)
+                actual = boundary.profile_digest()
+                if actual != expected[name]:  # D6.1: the boundary launched is the one the gate checked
+                    raise agent_delivery.DeliveryError(f"El perfil de la frontera de {name} no coincide con el verificado")
                 results[name] = {**launcher.run_preflight(boundary), "profile": boundary.profile,
-                                 "digest": boundary.digest(), "executable_sha256": exe.sha256}
+                                 "digest": boundary.digest(), "profile_digest": actual,
+                                 "executable_sha256": exe.sha256}
     return results
 
 
@@ -310,7 +319,7 @@ def execute(run, meta, case, args, evidence=None):
         pre = boundary_preflight(executable, agent_name)
         # B16: the runner, not the agent, records what the preflight printed, with hashes.
         boundary = {name: {**{key: r[key] for key in ("returncode", "timed_out", "output_truncated", "profile",
-                                                      "digest", "executable_sha256", "limits_enforced",
+                                                      "digest", "profile_digest", "executable_sha256", "limits_enforced",
                                                       "limits_not_enforced")},
                            **{f"{stream}_{field}": value for stream in ("stdout", "stderr")
                               for field, value in (("sha256", skills.sha(r[stream].encode("utf-8"))),
